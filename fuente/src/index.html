@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atalaya charts</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header>
+    <div class="brand"><svg viewBox="0 0 24 24" fill="none"><path d="M3 20h18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M6 20V9l6-5 6 5v11" stroke="#ff5a36" stroke-width="2" stroke-linejoin="round"/><path d="M9 14l2-2 2 2 3-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Atalaya</div>
+    <button class="hb sym" id="symBtn" title="Buscar mercado (o empieza a escribir sobre el chart)"><span id="symTxt">…</span></button>
+    <div class="sep"></div>
+    <div class="tfs" id="tfs"></div>
+    <div class="sep"></div>
+    <button class="hb" id="typeBtn" title="Tipo de gráfico"></button>
+    <button class="hb" id="indBtn"></button>
+    <button class="hb" id="pineBtn"></button>
+    <button class="hb" id="layBtn" title="Multicharts"></button>
+    <button class="hb" id="syncBtn" title="Cambiar el símbolo en todos los charts a la vez"></button>
+    <div class="grow"></div>
+    <span class="save" id="saveSt">Guardado</span>
+    <button class="hb" id="bakBtn" title="Respaldo y fuentes de datos"></button>
+    <button class="hb" id="themeBtn" title="Tema claro u oscuro"></button>
+    <button class="hb" id="sideBtn" title="Lista y análisis"></button>
+  </header>
+  <nav class="tools" id="tools" aria-label="Herramientas de dibujo"></nav>
+  <main id="grid"></main>
+  <aside id="side">
+    <div class="tabs"><button id="tabW" class="on">Lista</button><button id="tabN">Análisis</button></div>
+    <div class="tabc" id="tabc"></div>
+  </aside>
+</div>
+/*LIBS*/
+/*APP*/
+</body>
+</html>
