@@ -144,10 +144,11 @@
   /* ---------- Search ---------- */
   var CATS = [['all', 'Todos'], ['index', 'Índices y acciones'], ['crypto', 'Cripto'], ['perp', 'Futuros perpetuos cripto'], ['metal', 'Metales']];
   function openSearch(initial, forWatch) {
-    var cat = 'all';
+    var cat = 'all', src = 'all';
     var d = dialog(forWatch ? 'Agregar a la lista' : 'Buscar mercado',
       '<input type="search" id="q" autofocus placeholder="NAS100, US100, SPX500, XAUUSD, BTC, TSLA…" value="' + esc(initial) + '">' +
       '<div class="chips" id="cats">' + CATS.map(function (c, i) { return '<button data-v="' + c[0] + '" class="' + (i ? '' : 'on') + '">' + c[1] + '</button>'; }).join('') + '</div>' +
+      (Feeds.active().length > 1 ? '<div class="chips" id="srcs"><button data-v="all" class="on">Todas las fuentes</button>' + Feeds.active().map(function (k) { return '<button data-v="' + k + '">' + esc(Feeds.all[k].name) + '</button>'; }).join('') + '</div>' : '') +
       '<div class="res" id="res"><p class="muted">Cargando mercados…</p></div>', '');
     var q = d.querySelector('#q'), res = d.querySelector('#res');
     function pick(id) {
@@ -162,6 +163,7 @@
       list.forEach(function (x) {
         if (out.length > 120 || seen[x.id]) return;
         if (cat !== 'all' && x.cat !== cat) return;
+        if (src !== 'all' && x.feed !== src) return;
         var lab = Feeds.labelFor(x.id);
         if (t && x.sym.toUpperCase().indexOf(t) < 0 && lab.toUpperCase().indexOf(t) < 0) return;
         out.push({ id: x.id, label: lab, desc: x.desc + (lab !== x.sym ? ' · ' + x.sym : ''), feed: x.feed });
@@ -178,6 +180,8 @@
     q.addEventListener('input', render);
     q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { var b = res.querySelector('button[data-id]'); if (b) pick(b.dataset.id); } });
     d.querySelector('#cats').onclick = function (e) { var b = e.target.closest('button'); if (!b) return; cat = b.dataset.v; Array.prototype.forEach.call(this.children, function (c) { c.classList.toggle('on', c === b); }); render(); };
+    var sc = d.querySelector('#srcs');
+    if (sc) sc.onclick = function (e) { var b = e.target.closest('button'); if (!b) return; src = b.dataset.v; Array.prototype.forEach.call(this.children, function (c) { c.classList.toggle('on', c === b); }); render(); };
     Feeds.loadList().then(function () { if (openDlg === d) render(); });
     if (Feeds.list().length) render();
   }
@@ -200,7 +204,7 @@
       h += '<h4 style="margin:16px 0 4px">Agregar</h4><input type="search" id="iq" placeholder="Buscar indicador"><div class="ilist" id="il"></div>';
       return h;
     }
-    var d = dialog('Indicadores', body(), '<button class="btn" id="toPine">' + I.code + 'Mis scripts Pine</button>');
+    var d = dialog('Indicadores', body(), '<button class="btn" id="toPine">' + I.code + 'Mis indicadores Pine</button>');
     function list() {
       var t = (d.querySelector('#iq').value || '').toLowerCase();
       d.querySelector('#il').innerHTML = INDICATORS.filter(function (x) { return !t || (x[0] + x[1]).toLowerCase().indexOf(t) >= 0; }).map(function (x) {

@@ -4,13 +4,13 @@
     var d = dialog('Pine Script', '<div class="pine"><div class="lib" id="lib"></div><div class="ed">' +
       '<div class="row"><input type="text" id="pname" placeholder="Nombre del script" style="flex:1;min-width:160px"></div>' +
       '<textarea id="pcode" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>' +
-      '<div class="console" id="pcon">Pega aquí un indicador de Pine Script v5 o v6 (por ejemplo, el código fuente de un script público de TradingView).</div>' +
-      '<div class="row"><button class="btn" id="pnew">Nuevo</button><button class="btn" id="pdel">Borrar</button><span class="grow"></span><button class="btn" id="ptest">Probar</button><button class="btn" id="psave">Guardar</button><button class="btn pri" id="padd">Guardar y agregar al chart</button></div>' +
+      '<div class="console" id="pcon">Pega aquí el código fuente de un indicador de Pine Script v5 o v6, por ejemplo uno de código abierto de TradingView, y pulsa Guardar para tenerlo en Mis indicadores. Si da error, pulsa Adaptar con IA.</div>' +
+      '<div class="row"><button class="btn" id="pnew">Nuevo</button><button class="btn" id="pdel">Borrar</button><span class="grow"></span><button class="btn" id="pai" title="Copia el código y unas instrucciones para pegarlas en ChatGPT, Claude o Gemini">Adaptar con IA</button><button class="btn" id="ptest">Probar</button><button class="btn" id="psave">Guardar</button><button class="btn pri" id="padd">Guardar y agregar al chart</button></div>' +
       '</div></div>', '', { wide: true });
     d.querySelector('.db').style.padding = '0';
     var name = d.querySelector('#pname'), code = d.querySelector('#pcode'), con = d.querySelector('#pcon');
     function lib() {
-      d.querySelector('#lib').innerHTML = '<h4 class="muted small" style="margin:4px 8px">Mis scripts</h4>' + S.scripts.map(function (s) { return '<button data-id="' + s.id + '" class="' + (s.id === cur ? 'on' : '') + '">' + esc(s.name) + '</button>'; }).join('');
+      d.querySelector('#lib').innerHTML = '<h4 class="muted small" style="margin:4px 8px">Mis indicadores</h4>' + S.scripts.map(function (s) { return '<button data-id="' + s.id + '" class="' + (s.id === cur ? 'on' : '') + '">' + esc(s.name) + '</button>'; }).join('');
     }
     function show() { var s = S.scripts.filter(function (x) { return x.id === cur; })[0]; name.value = s ? s.name : ''; code.value = s ? s.code : '//@version=6\nindicator("Mi indicador", overlay=true)\nplot(ta.sma(close, 20), "SMA 20", color=color.orange)\n'; lib(); }
     function save() {
@@ -41,6 +41,16 @@
       persist(); openPine();
     };
     d.querySelector('#ptest').onclick = test;
+    d.querySelector('#pai').onclick = async function () {
+      var err = /^Error: /.test(con.textContent) ? con.textContent : '';
+      if (!err && code.value.trim()) { await test(); err = /^Error: /.test(con.textContent) ? con.textContent : ''; }
+      var txt = AI_PROMPT + (err ? '\n\nEl error que da ahora es:\n' + err.replace(/^Error: /, '') : '') + '\n\nCódigo:\n```pine\n' + code.value + '\n```';
+      var ok = false;
+      try { await navigator.clipboard.writeText(txt); ok = true; } catch (e) {}
+      if (!ok) { try { var ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove(); } catch (e) {} }
+      con.className = 'console';
+      con.textContent = ok ? 'Copiado. Pégalo en ChatGPT, Claude o Gemini, y luego pega aquí el código que te devuelva, en lugar del actual. Después pulsa Probar.' : 'No pude copiar solo. Selecciona todo el código con Ctrl+A o Cmd+A, cópialo y pídele a tu IA que lo adapte.';
+    };
     d.querySelector('#psave').onclick = function () { save(); con.className = 'console'; con.textContent = 'Guardado.'; };
     d.querySelector('#padd').onclick = async function () {
       if (!(await test())) return;
@@ -51,6 +61,13 @@
     });
     show();
   }
+
+  var AI_PROMPT = 'Adapta este indicador de Pine Script para que funcione en Atalaya, un chart que ejecuta Pine Script v5 y v6 en el navegador con la librería PineTS. Reglas:\n' +
+    '- Devuelve solo el código completo en un bloque, listo para pegar, empezando con //@version=6 o //@version=5 y con indicator().\n' +
+    '- Usa solo los datos del mercado del chart (open, high, low, close, volume, time). request.security y request.* no pueden traer otros símbolos ni datos económicos; si el original los usa, reemplázalos por un cálculo con el mismo símbolo o quita esa parte y explícalo en un comentario.\n' +
+    '- Se dibujan plot, plotshape, plotchar, plotarrow, hline, fill, bgcolor, line.new, box.new y label.new. No se dibujan table, polyline, linefill ni barcolor: quítalos o cámbialos por plot o label.\n' +
+    '- No uses strategy(), alertas ni librerías import.\n' +
+    '- Mantén los mismos inputs y colores cuando se pueda.';
 
   /* ---------- Layouts ---------- */
   function layIcon(id) {
@@ -75,11 +92,14 @@
       '<p><b>Dónde se guarda:</b> en este navegador, en esta computadora. Tienes ' + n + ' dibujos, ' + S.notes.length + ' análisis y ' + S.scripts.length + ' scripts.</p>' +
       '<div class="row"><button class="btn" id="bExp">Exportar respaldo</button><label class="btn" style="cursor:pointer">Importar respaldo<input type="file" id="bImp" accept=".json,application/json" hidden></label></div>' +
       '<div style="margin-top:14px">' + fileRow + '</div>' +
+      '<h4 style="margin:18px 0 6px">Fuentes de datos</h4><p class="small muted" style="margin:0 0 6px">Elige de qué exchanges quieres ver mercados. Todas son gratis y en vivo.</p><div class="srcs">' +
+      Object.keys(Feeds.all).map(function (k) { var f = Feeds.all[k]; return '<label class="ck small"><input type="checkbox" data-src="' + k + '"' + (S.settings.feedsOff && S.settings.feedsOff.indexOf(k) >= 0 ? '' : ' checked') + '> ' + esc(f.name) + '</label>'; }).join('') + '</div>' +
       '<h4 style="margin:18px 0 6px">Datos de mercado</h4>' +
       '<ul class="small" style="margin:0;padding-left:18px;line-height:1.6">' +
       '<li><b>Hyperliquid</b>: NAS100 (mercado XYZ100 que sigue al Nasdaq 100), SPX500 y otros índices y acciones de la sección xyz, más cripto. En vivo, 24/7, gratis y sin clave.</li>' +
       '<li><b>Binance Futuros</b>: oro (XAUUSDT), plata (XAGUSDT), algunas acciones y cripto. En vivo, gratis.</li>' +
-      '<li><b>Binance</b>: cripto spot. En vivo, gratis.</li></ul>' +
+      '<li><b>Binance</b>: cripto spot. En vivo, gratis.</li>' +
+      '<li><b>Bybit, Bitget y Coinbase</b>: cripto spot, y en Bybit también perpetuos. En vivo, gratis.</li></ul>' +
       '<p class="small muted">Estos mercados siguen al índice, pero no son el feed de tu bróker: el precio puede diferir unos puntos del CFD o del futuro de CME, y fuera del horario del mercado de contado se mueven por oferta y demanda.</p>' +
       '<h4 style="margin:18px 0 6px">Atajos</h4><p class="small">Escribe sobre el chart para buscar un mercado · <span class="kbd">Supr</span> borra el dibujo elegido · <span class="kbd">Esc</span> cancela · doble clic en un texto para editarlo · rueda del ratón para zoom.</p>' +
       '<h4 style="margin:18px 0 6px">Software libre que usa Atalaya</h4><p class="small muted">KLineChart 9.8.12 y las herramientas extra de KLineChart Pro (Apache-2.0, github.com/klinecharts). PineTS 0.13.1 de LuxAlgo (AGPL-3.0, github.com/LuxAlgo/PineTS); el código va incluido sin compilar en este archivo. Pine Script es una marca de TradingView; Atalaya no tiene relación con TradingView.</p>', '');
@@ -99,6 +119,14 @@
         localStorage.setItem(KEY, JSON.stringify(S)); location.reload();
       } catch (e) { toast('No pude leer el archivo: ' + e.message, 5000); }
     };
+    d.querySelectorAll('input[data-src]').forEach(function (cb) {
+      cb.onchange = function () {
+        var offL = []; d.querySelectorAll('input[data-src]').forEach(function (x) { if (!x.checked) offL.push(x.dataset.src); });
+        if (offL.length === Object.keys(Feeds.all).length) { cb.checked = true; toast('Deja al menos una fuente activa.'); return; }
+        S.settings.feedsOff = offL; Feeds.setOff(offL); persist();
+        Feeds.reload().then(function () { renderSide(); toast('Fuentes actualizadas.'); });
+      };
+    });
     var fl = d.querySelector('#fLink'), fr = d.querySelector('#fRe'), fu = d.querySelector('#fUn');
     if (fl) fl.onclick = async function () { try { await FileBak.link(); persist(); openBackup(); } catch (e) { if (e.name !== 'AbortError') toast(e.message); } };
     if (fr) fr.onclick = async function () { await FileBak.reconnect(); persist(); openBackup(); };
@@ -175,6 +203,7 @@
 
   /* ---------- Start ---------- */
   S = load();
+  Feeds.setOff(S.settings.feedsOff || []);
   if (!S.scripts || !S.scripts.length) S.scripts = defaults().scripts;
   applyTheme();
   buildHeader(); buildTools();

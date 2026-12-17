@@ -120,6 +120,7 @@ label.ck{display:flex;gap:8px;align-items:center;cursor:pointer}
 .field{display:grid;gap:4px;margin-bottom:10px}.field span{font-size:12px;color:var(--muted)}
 @media(max-width:900px){.app{grid-template-columns:44px minmax(0,1fr) 0}.app.side aside{position:fixed;right:0;top:48px;bottom:0;width:min(320px,90vw);z-index:25}.pine{grid-template-columns:1fr}.pine .lib{max-height:120px;border-right:0;border-bottom:1px solid var(--line)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.srcs{display:flex;flex-wrap:wrap;gap:6px 18px}
 </style>
 </head>
 <body>
@@ -1381,6 +1382,171 @@ var Feeds = (function () {
     };
   }
 
+
+  /* ---------- Shared helpers for exchanges that lack some timeframes ---------- */
+  var DAY = 864e5;
+  function bucket(ts, tf) {
+    if (tf === '1M') { var d = new Date(ts); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); }
+    if (tf === '1W') { var off = 4 * DAY; return Math.floor((ts - off) / 6048e5) * 6048e5 + off; }
+    var ms = tfMs(tf); return Math.floor(ts / ms) * ms;
+  }
+  function aggregate(bars, tf) {
+    var out = [], cur = null;
+    bars.forEach(function (b) {
+      var t = bucket(b.timestamp, tf);
+      if (!cur || cur.timestamp !== t) { cur = { timestamp: t, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume || 0 }; out.push(cur); }
+      else { cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume += b.volume || 0; }
+    });
+    return out;
+  }
+  /* Wraps a feed so that timeframes it lacks are built from a smaller one. */
+  function withAgg(f, native, baseOf, pages) {
+    var h = f.history, sub = f.subscribe, seed = {};
+    f.tfs = Object.keys(TF);
+    f.history = async function (sym, tf, endTime) {
+      if (native.indexOf(tf) >= 0) return h(sym, tf, endTime);
+      var base = baseOf[tf], all = [], end = endTime;
+      for (var i = 0; i < (pages || 3); i++) {
+        var part = await h(sym, base, end);
+        if (!part.length) break;
+        all = part.concat(all); end = part[0].timestamp;
+      }
+      var seen = {}; all = all.filter(function (b) { if (seen[b.timestamp]) return false; seen[b.timestamp] = 1; return true; }).sort(function (a, b) { return a.timestamp - b.timestamp; });
+      var out = aggregate(all, tf);
+      if (!endTime && out.length) { var lt = out[out.length - 1].timestamp, sp = {}; all.forEach(function (b) { if (bucket(b.timestamp, tf) === lt) sp[b.timestamp] = b; }); seed[sym + '|' + tf] = { t: lt, parts: sp }; }
+      if (endTime) { var lim = bucket(endTime, tf); out = out.filter(function (b) { return b.timestamp < lim; }); }
+      if (out.length > 1) out.shift();
+      return out;
+    };
+    f.subscribe = function (sym, tf, onBar, onState) {
+      if (native.indexOf(tf) >= 0) return sub(sym, tf, onBar, onState);
+      var base = baseOf[tf], sd = seed[sym + '|' + tf], parts = sd ? Object.assign({}, sd.parts) : {}, curT = sd ? sd.t : null;
+      return sub(sym, base, function (b) {
+        var t = bucket(b.timestamp, tf);
+        if (t !== curT) { curT = t; parts = {}; }
+        parts[b.timestamp] = b;
+        var list = Object.keys(parts).sort().map(function (k) { return parts[k]; });
+        var a = aggregate(list, tf)[0];
+        if (a) onBar(a);
+      }, onState);
+    };
+    return f;
+  }
+
+  /* ---------- Bybit (spot and USDT perpetuals) ---------- */
+  function bybit(kind) {
+    var cat = kind === 'BYF' ? 'linear' : 'spot', API = 'https://api.bybit.com/v5/market';
+    var IV = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '12h': '720', '1D': 'D', '1W': 'W', '1M': 'M' };
+    async function call(path) { var j = await getJSON(API + path); if (j.retCode) throw new Error(j.retMsg || 'Bybit'); return j.result; }
+    return {
+      id: kind, name: cat === 'linear' ? 'Bybit Futuros' : 'Bybit', tfs: Object.keys(TF),
+      history: async function (sym, tf, endTime) {
+        var r = await call('/kline?category=' + cat + '&symbol=' + encodeURIComponent(sym) + '&interval=' + IV[tf] + '&limit=1000' + (endTime ? '&end=' + (endTime - 1) : ''));
+        return (r.list || []).map(function (k) { return { timestamp: +k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }; }).reverse();
+      },
+      subscribe: function (sym, tf, onBar, onState) {
+        var topic = 'kline.' + IV[tf] + '.' + sym;
+        return Sock('wss://stream.bybit.com/v5/public/' + cat, function (ws) { ws.send(JSON.stringify({ op: 'subscribe', args: [topic] })); }, function (m) {
+          if (m.topic !== topic || !m.data) return;
+          m.data.forEach(function (k) { onBar({ timestamp: +k.start, open: +k.open, high: +k.high, low: +k.low, close: +k.close, volume: +k.volume }); });
+        }, onState, JSON.stringify({ op: 'ping' }));
+      },
+      list: async function () {
+        var r = await call('/tickers?category=' + cat);
+        return (r.list || []).filter(function (t) { return /(USDT|USDC)$/.test(t.symbol); }).map(function (t) {
+          return { id: kind + ':' + t.symbol, sym: t.symbol, feed: kind, desc: (cat === 'linear' ? 'Perpetuo ' : 'Spot ') + t.symbol + ' en Bybit', prec: precFrom(t.lastPrice), cat: cat === 'linear' ? (/^(XAU|XAG|PAXG)/.test(t.symbol) ? 'metal' : 'perp') : 'crypto' };
+        });
+      },
+      quotes: async function (syms) {
+        var out = {}, r = await call('/tickers?category=' + cat);
+        (r.list || []).forEach(function (t) { if (syms.indexOf(t.symbol) >= 0) out[t.symbol] = { last: +t.lastPrice, chg: +t.price24hPcnt * 100 }; });
+        return out;
+      }
+    };
+  }
+
+  /* ---------- Bitget (spot) ---------- */
+  function bitget() {
+    var API = 'https://api.bitget.com/api/v2/spot';
+    var G = { '1m': '1min', '5m': '5min', '15m': '15min', '30m': '30min', '1h': '1h', '4h': '4h', '12h': '12h', '1D': '1day', '1W': '1week', '1M': '1M' };
+    var C = { '1m': 'candle1m', '5m': 'candle5m', '15m': 'candle15m', '30m': 'candle30m', '1h': 'candle1H', '4h': 'candle4H', '12h': 'candle12H', '1D': 'candle1D', '1W': 'candle1W', '1M': 'candle1M' };
+    async function call(path) { var j = await getJSON(API + path); if (j.code && j.code !== '00000') throw new Error(j.msg || 'Bitget'); return j.data; }
+    function bar(k) { return { timestamp: +k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }; }
+    var f = {
+      id: 'BG', name: 'Bitget',
+      history: async function (sym, tf, endTime) {
+        var path = endTime ? '/market/history-candles?limit=200&endTime=' + (endTime - 1) : '/market/candles?limit=1000';
+        var a = await call(path + '&symbol=' + encodeURIComponent(sym) + '&granularity=' + G[tf]);
+        return (a || []).map(bar).sort(function (x, y) { return x.timestamp - y.timestamp; });
+      },
+      subscribe: function (sym, tf, onBar, onState) {
+        var arg = { instType: 'SPOT', channel: C[tf], instId: sym };
+        return Sock('wss://ws.bitget.com/v2/ws/public', function (ws) { ws.send(JSON.stringify({ op: 'subscribe', args: [arg] })); }, function (m) {
+          if (!m.arg || m.arg.channel !== arg.channel || m.arg.instId !== sym || !m.data) return;
+          m.data.forEach(function (k) { onBar(bar(k)); });
+        }, onState, 'ping');
+      },
+      list: async function () {
+        var a = await call('/market/tickers');
+        return (a || []).filter(function (t) { return /(USDT|USDC)$/.test(t.symbol); }).map(function (t) {
+          return { id: 'BG:' + t.symbol, sym: t.symbol, feed: 'BG', desc: 'Spot ' + t.symbol + ' en Bitget', prec: precFrom(t.lastPr), cat: 'crypto' };
+        });
+      },
+      quotes: async function (syms) {
+        var out = {}, a = await call('/market/tickers');
+        (a || []).forEach(function (t) { if (syms.indexOf(t.symbol) >= 0) out[t.symbol] = { last: +t.lastPr, chg: +t.change24h * 100 }; });
+        return out;
+      }
+    };
+    return withAgg(f, Object.keys(G), { '3m': '1m', '2h': '1h' }, 2);
+  }
+
+  /* ---------- Coinbase (spot, USD pairs) ---------- */
+  function coinbase() {
+    var API = 'https://api.exchange.coinbase.com';
+    var GR = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '1D': 86400 };
+    var last = {};
+    var f = {
+      id: 'CB', name: 'Coinbase',
+      history: async function (sym, tf, endTime) {
+        var g = GR[tf], end = endTime ? endTime - 1 : Date.now(), start = end - g * 1000 * 299;
+        var a = await getJSON(API + '/products/' + encodeURIComponent(sym) + '/candles?granularity=' + g + '&start=' + new Date(start).toISOString() + '&end=' + new Date(end).toISOString());
+        var out = (a || []).map(function (k) { return { timestamp: k[0] * 1000, open: +k[3], high: +k[2], low: +k[1], close: +k[4], volume: +k[5] }; }).sort(function (x, y) { return x.timestamp - y.timestamp; });
+        if (!endTime && out.length) last[sym + '|' + tf] = Object.assign({}, out[out.length - 1]);
+        return out;
+      },
+      subscribe: function (sym, tf, onBar, onState) {
+        var key = sym + '|' + tf;
+        return Sock('wss://ws-feed.exchange.coinbase.com', function (ws) { ws.send(JSON.stringify({ type: 'subscribe', product_ids: [sym], channels: ['ticker'] })); }, function (m) {
+          if (m.type !== 'ticker' || m.product_id !== sym) return;
+          var p = +m.price, t = bucket(m.time ? Date.parse(m.time) : Date.now(), tf), b = last[key];
+          if (!b || b.timestamp !== t) { if (b && t < b.timestamp) return; b = last[key] = { timestamp: t, open: p, high: p, low: p, close: p, volume: 0 }; }
+          b.high = Math.max(b.high, p); b.low = Math.min(b.low, p); b.close = p; b.volume += +m.last_size || 0;
+          onBar(Object.assign({}, b));
+        }, onState);
+      },
+      list: async function () {
+        var a = await getJSON(API + '/products');
+        return (a || []).filter(function (x) { return !x.trading_disabled && x.status === 'online' && /^(USD|USDC|EUR)$/.test(x.quote_currency); }).map(function (x) {
+          return { id: 'CB:' + x.id, sym: x.id, feed: 'CB', desc: 'Spot ' + x.id + ' en Coinbase', prec: Math.min(8, decimals(x.quote_increment)), cat: 'crypto' };
+        });
+      },
+      quotes: async function (syms) {
+        var out = {};
+        await Promise.all(syms.map(async function (s) {
+          try { var t = await getJSON(API + '/products/' + encodeURIComponent(s) + '/stats'); out[s] = { last: +t.last, chg: +t.open ? (t.last / t.open - 1) * 100 : 0 }; } catch (e) {}
+        }));
+        return out;
+      }
+    };
+    var w = withAgg(f, Object.keys(GR), { '3m': '1m', '30m': '15m', '2h': '1h', '4h': '1h', '12h': '1h', '1W': '1D', '1M': '1D' }, 4);
+    /* Live bars for built timeframes come straight from trades, so they need the last built bar. */
+    var hist = w.history;
+    w.history = async function (sym, tf, endTime) { var out = await hist(sym, tf, endTime); if (!endTime && out.length) last[sym + '|' + tf] = Object.assign({}, out[out.length - 1]); return out; };
+    w.subscribe = function (sym, tf, onBar, onState) { return f.subscribe.call(null, sym, tf, onBar, onState); };
+    return w;
+  }
+
   /* ---------- Demo feed (only with #demo in the address, for testing without internet) ---------- */
   function demo() {
     function seed(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return Math.abs(h % 900) + 100; }
@@ -1410,7 +1576,10 @@ var Feeds = (function () {
   }
 
   var isDemo = /demo/.test(location.hash);
-  var feeds = isDemo ? { DEMO: demo() } : { HL: hyperliquid(), BNF: binance('BNF'), BN: binance('BN') };
+  var ALL = isDemo ? { DEMO: demo() } : { HL: hyperliquid(), BNF: binance('BNF'), BN: binance('BN'), BY: bybit('BY'), BYF: bybit('BYF'), BG: bitget(), CB: coinbase() };
+  var feeds = ALL, off = [];
+  function setOff(list) { off = (list || []).filter(function (k) { return ALL[k]; }); }
+  function active() { return Object.keys(ALL).filter(function (k) { return off.indexOf(k) < 0; }); }
 
   /* Names people use for CFD/index symbols, mapped to the free markets above. */
   var ALIASES = [
@@ -1429,7 +1598,7 @@ var Feeds = (function () {
   var allList = null, listPromise = null;
   function loadList() {
     if (listPromise) return listPromise;
-    listPromise = Promise.all(Object.keys(feeds).map(function (k) { return feeds[k].list().catch(function () { return []; }); })).then(function (parts) {
+    listPromise = Promise.all(active().map(function (k) { return feeds[k].list().catch(function () { return []; }); })).then(function (parts) {
       allList = [].concat.apply([], parts);
       return allList;
     });
@@ -1461,7 +1630,7 @@ var Feeds = (function () {
   }
   function split(id) { var i = id.indexOf(':'); return { feed: id.slice(0, i), sym: id.slice(i + 1) }; }
   function feedOf(id) { return feeds[split(id).feed]; }
-  return { feeds: feeds, isDemo: isDemo, tfMs: tfMs, TF: TF, loadList: loadList, info: info, resolveAlias: resolveAlias, labelFor: labelFor, split: split, feedOf: feedOf, aliases: ALIASES, list: function () { return allList || []; }, precFrom: precFrom };
+  return { setOff: setOff, active: active, all: ALL, reload: function () { listPromise = null; allList = null; return loadList(); }, feeds: feeds, isDemo: isDemo, tfMs: tfMs, TF: TF, loadList: loadList, info: info, resolveAlias: resolveAlias, labelFor: labelFor, split: split, feedOf: feedOf, aliases: ALIASES, list: function () { return allList || []; }, precFrom: precFrom };
 })();
 
 /* Atalaya: own drawing tools and indicators for KLineChart. */
@@ -2467,10 +2636,11 @@ var Pine = (function () {
   /* ---------- Search ---------- */
   var CATS = [['all', 'Todos'], ['index', 'Índices y acciones'], ['crypto', 'Cripto'], ['perp', 'Futuros perpetuos cripto'], ['metal', 'Metales']];
   function openSearch(initial, forWatch) {
-    var cat = 'all';
+    var cat = 'all', src = 'all';
     var d = dialog(forWatch ? 'Agregar a la lista' : 'Buscar mercado',
       '<input type="search" id="q" autofocus placeholder="NAS100, US100, SPX500, XAUUSD, BTC, TSLA…" value="' + esc(initial) + '">' +
       '<div class="chips" id="cats">' + CATS.map(function (c, i) { return '<button data-v="' + c[0] + '" class="' + (i ? '' : 'on') + '">' + c[1] + '</button>'; }).join('') + '</div>' +
+      (Feeds.active().length > 1 ? '<div class="chips" id="srcs"><button data-v="all" class="on">Todas las fuentes</button>' + Feeds.active().map(function (k) { return '<button data-v="' + k + '">' + esc(Feeds.all[k].name) + '</button>'; }).join('') + '</div>' : '') +
       '<div class="res" id="res"><p class="muted">Cargando mercados…</p></div>', '');
     var q = d.querySelector('#q'), res = d.querySelector('#res');
     function pick(id) {
@@ -2485,6 +2655,7 @@ var Pine = (function () {
       list.forEach(function (x) {
         if (out.length > 120 || seen[x.id]) return;
         if (cat !== 'all' && x.cat !== cat) return;
+        if (src !== 'all' && x.feed !== src) return;
         var lab = Feeds.labelFor(x.id);
         if (t && x.sym.toUpperCase().indexOf(t) < 0 && lab.toUpperCase().indexOf(t) < 0) return;
         out.push({ id: x.id, label: lab, desc: x.desc + (lab !== x.sym ? ' · ' + x.sym : ''), feed: x.feed });
@@ -2501,6 +2672,8 @@ var Pine = (function () {
     q.addEventListener('input', render);
     q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { var b = res.querySelector('button[data-id]'); if (b) pick(b.dataset.id); } });
     d.querySelector('#cats').onclick = function (e) { var b = e.target.closest('button'); if (!b) return; cat = b.dataset.v; Array.prototype.forEach.call(this.children, function (c) { c.classList.toggle('on', c === b); }); render(); };
+    var sc = d.querySelector('#srcs');
+    if (sc) sc.onclick = function (e) { var b = e.target.closest('button'); if (!b) return; src = b.dataset.v; Array.prototype.forEach.call(this.children, function (c) { c.classList.toggle('on', c === b); }); render(); };
     Feeds.loadList().then(function () { if (openDlg === d) render(); });
     if (Feeds.list().length) render();
   }
@@ -2523,7 +2696,7 @@ var Pine = (function () {
       h += '<h4 style="margin:16px 0 4px">Agregar</h4><input type="search" id="iq" placeholder="Buscar indicador"><div class="ilist" id="il"></div>';
       return h;
     }
-    var d = dialog('Indicadores', body(), '<button class="btn" id="toPine">' + I.code + 'Mis scripts Pine</button>');
+    var d = dialog('Indicadores', body(), '<button class="btn" id="toPine">' + I.code + 'Mis indicadores Pine</button>');
     function list() {
       var t = (d.querySelector('#iq').value || '').toLowerCase();
       d.querySelector('#il').innerHTML = INDICATORS.filter(function (x) { return !t || (x[0] + x[1]).toLowerCase().indexOf(t) >= 0; }).map(function (x) {
@@ -2586,13 +2759,13 @@ var Pine = (function () {
     var d = dialog('Pine Script', '<div class="pine"><div class="lib" id="lib"></div><div class="ed">' +
       '<div class="row"><input type="text" id="pname" placeholder="Nombre del script" style="flex:1;min-width:160px"></div>' +
       '<textarea id="pcode" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>' +
-      '<div class="console" id="pcon">Pega aquí un indicador de Pine Script v5 o v6 (por ejemplo, el código fuente de un script público de TradingView).</div>' +
-      '<div class="row"><button class="btn" id="pnew">Nuevo</button><button class="btn" id="pdel">Borrar</button><span class="grow"></span><button class="btn" id="ptest">Probar</button><button class="btn" id="psave">Guardar</button><button class="btn pri" id="padd">Guardar y agregar al chart</button></div>' +
+      '<div class="console" id="pcon">Pega aquí el código fuente de un indicador de Pine Script v5 o v6, por ejemplo uno de código abierto de TradingView, y pulsa Guardar para tenerlo en Mis indicadores. Si da error, pulsa Adaptar con IA.</div>' +
+      '<div class="row"><button class="btn" id="pnew">Nuevo</button><button class="btn" id="pdel">Borrar</button><span class="grow"></span><button class="btn" id="pai" title="Copia el código y unas instrucciones para pegarlas en ChatGPT, Claude o Gemini">Adaptar con IA</button><button class="btn" id="ptest">Probar</button><button class="btn" id="psave">Guardar</button><button class="btn pri" id="padd">Guardar y agregar al chart</button></div>' +
       '</div></div>', '', { wide: true });
     d.querySelector('.db').style.padding = '0';
     var name = d.querySelector('#pname'), code = d.querySelector('#pcode'), con = d.querySelector('#pcon');
     function lib() {
-      d.querySelector('#lib').innerHTML = '<h4 class="muted small" style="margin:4px 8px">Mis scripts</h4>' + S.scripts.map(function (s) { return '<button data-id="' + s.id + '" class="' + (s.id === cur ? 'on' : '') + '">' + esc(s.name) + '</button>'; }).join('');
+      d.querySelector('#lib').innerHTML = '<h4 class="muted small" style="margin:4px 8px">Mis indicadores</h4>' + S.scripts.map(function (s) { return '<button data-id="' + s.id + '" class="' + (s.id === cur ? 'on' : '') + '">' + esc(s.name) + '</button>'; }).join('');
     }
     function show() { var s = S.scripts.filter(function (x) { return x.id === cur; })[0]; name.value = s ? s.name : ''; code.value = s ? s.code : '//@version=6\nindicator("Mi indicador", overlay=true)\nplot(ta.sma(close, 20), "SMA 20", color=color.orange)\n'; lib(); }
     function save() {
@@ -2623,6 +2796,16 @@ var Pine = (function () {
       persist(); openPine();
     };
     d.querySelector('#ptest').onclick = test;
+    d.querySelector('#pai').onclick = async function () {
+      var err = /^Error: /.test(con.textContent) ? con.textContent : '';
+      if (!err && code.value.trim()) { await test(); err = /^Error: /.test(con.textContent) ? con.textContent : ''; }
+      var txt = AI_PROMPT + (err ? '\n\nEl error que da ahora es:\n' + err.replace(/^Error: /, '') : '') + '\n\nCódigo:\n```pine\n' + code.value + '\n```';
+      var ok = false;
+      try { await navigator.clipboard.writeText(txt); ok = true; } catch (e) {}
+      if (!ok) { try { var ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove(); } catch (e) {} }
+      con.className = 'console';
+      con.textContent = ok ? 'Copiado. Pégalo en ChatGPT, Claude o Gemini, y luego pega aquí el código que te devuelva, en lugar del actual. Después pulsa Probar.' : 'No pude copiar solo. Selecciona todo el código con Ctrl+A o Cmd+A, cópialo y pídele a tu IA que lo adapte.';
+    };
     d.querySelector('#psave').onclick = function () { save(); con.className = 'console'; con.textContent = 'Guardado.'; };
     d.querySelector('#padd').onclick = async function () {
       if (!(await test())) return;
@@ -2633,6 +2816,13 @@ var Pine = (function () {
     });
     show();
   }
+
+  var AI_PROMPT = 'Adapta este indicador de Pine Script para que funcione en Atalaya, un chart que ejecuta Pine Script v5 y v6 en el navegador con la librería PineTS. Reglas:\n' +
+    '- Devuelve solo el código completo en un bloque, listo para pegar, empezando con //@version=6 o //@version=5 y con indicator().\n' +
+    '- Usa solo los datos del mercado del chart (open, high, low, close, volume, time). request.security y request.* no pueden traer otros símbolos ni datos económicos; si el original los usa, reemplázalos por un cálculo con el mismo símbolo o quita esa parte y explícalo en un comentario.\n' +
+    '- Se dibujan plot, plotshape, plotchar, plotarrow, hline, fill, bgcolor, line.new, box.new y label.new. No se dibujan table, polyline, linefill ni barcolor: quítalos o cámbialos por plot o label.\n' +
+    '- No uses strategy(), alertas ni librerías import.\n' +
+    '- Mantén los mismos inputs y colores cuando se pueda.';
 
   /* ---------- Layouts ---------- */
   function layIcon(id) {
@@ -2657,11 +2847,14 @@ var Pine = (function () {
       '<p><b>Dónde se guarda:</b> en este navegador, en esta computadora. Tienes ' + n + ' dibujos, ' + S.notes.length + ' análisis y ' + S.scripts.length + ' scripts.</p>' +
       '<div class="row"><button class="btn" id="bExp">Exportar respaldo</button><label class="btn" style="cursor:pointer">Importar respaldo<input type="file" id="bImp" accept=".json,application/json" hidden></label></div>' +
       '<div style="margin-top:14px">' + fileRow + '</div>' +
+      '<h4 style="margin:18px 0 6px">Fuentes de datos</h4><p class="small muted" style="margin:0 0 6px">Elige de qué exchanges quieres ver mercados. Todas son gratis y en vivo.</p><div class="srcs">' +
+      Object.keys(Feeds.all).map(function (k) { var f = Feeds.all[k]; return '<label class="ck small"><input type="checkbox" data-src="' + k + '"' + (S.settings.feedsOff && S.settings.feedsOff.indexOf(k) >= 0 ? '' : ' checked') + '> ' + esc(f.name) + '</label>'; }).join('') + '</div>' +
       '<h4 style="margin:18px 0 6px">Datos de mercado</h4>' +
       '<ul class="small" style="margin:0;padding-left:18px;line-height:1.6">' +
       '<li><b>Hyperliquid</b>: NAS100 (mercado XYZ100 que sigue al Nasdaq 100), SPX500 y otros índices y acciones de la sección xyz, más cripto. En vivo, 24/7, gratis y sin clave.</li>' +
       '<li><b>Binance Futuros</b>: oro (XAUUSDT), plata (XAGUSDT), algunas acciones y cripto. En vivo, gratis.</li>' +
-      '<li><b>Binance</b>: cripto spot. En vivo, gratis.</li></ul>' +
+      '<li><b>Binance</b>: cripto spot. En vivo, gratis.</li>' +
+      '<li><b>Bybit, Bitget y Coinbase</b>: cripto spot, y en Bybit también perpetuos. En vivo, gratis.</li></ul>' +
       '<p class="small muted">Estos mercados siguen al índice, pero no son el feed de tu bróker: el precio puede diferir unos puntos del CFD o del futuro de CME, y fuera del horario del mercado de contado se mueven por oferta y demanda.</p>' +
       '<h4 style="margin:18px 0 6px">Atajos</h4><p class="small">Escribe sobre el chart para buscar un mercado · <span class="kbd">Supr</span> borra el dibujo elegido · <span class="kbd">Esc</span> cancela · doble clic en un texto para editarlo · rueda del ratón para zoom.</p>' +
       '<h4 style="margin:18px 0 6px">Software libre que usa Atalaya</h4><p class="small muted">KLineChart 9.8.12 y las herramientas extra de KLineChart Pro (Apache-2.0, github.com/klinecharts). PineTS 0.13.1 de LuxAlgo (AGPL-3.0, github.com/LuxAlgo/PineTS); el código va incluido sin compilar en este archivo. Pine Script es una marca de TradingView; Atalaya no tiene relación con TradingView.</p>', '');
@@ -2681,6 +2874,14 @@ var Pine = (function () {
         localStorage.setItem(KEY, JSON.stringify(S)); location.reload();
       } catch (e) { toast('No pude leer el archivo: ' + e.message, 5000); }
     };
+    d.querySelectorAll('input[data-src]').forEach(function (cb) {
+      cb.onchange = function () {
+        var offL = []; d.querySelectorAll('input[data-src]').forEach(function (x) { if (!x.checked) offL.push(x.dataset.src); });
+        if (offL.length === Object.keys(Feeds.all).length) { cb.checked = true; toast('Deja al menos una fuente activa.'); return; }
+        S.settings.feedsOff = offL; Feeds.setOff(offL); persist();
+        Feeds.reload().then(function () { renderSide(); toast('Fuentes actualizadas.'); });
+      };
+    });
     var fl = d.querySelector('#fLink'), fr = d.querySelector('#fRe'), fu = d.querySelector('#fUn');
     if (fl) fl.onclick = async function () { try { await FileBak.link(); persist(); openBackup(); } catch (e) { if (e.name !== 'AbortError') toast(e.message); } };
     if (fr) fr.onclick = async function () { await FileBak.reconnect(); persist(); openBackup(); };
@@ -2757,6 +2958,7 @@ var Pine = (function () {
 
   /* ---------- Start ---------- */
   S = load();
+  Feeds.setOff(S.settings.feedsOff || []);
   if (!S.scripts || !S.scripts.length) S.scripts = defaults().scripts;
   applyTheme();
   buildHeader(); buildTools();

@@ -161,6 +161,171 @@ var Feeds = (function () {
     };
   }
 
+
+  /* ---------- Shared helpers for exchanges that lack some timeframes ---------- */
+  var DAY = 864e5;
+  function bucket(ts, tf) {
+    if (tf === '1M') { var d = new Date(ts); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); }
+    if (tf === '1W') { var off = 4 * DAY; return Math.floor((ts - off) / 6048e5) * 6048e5 + off; }
+    var ms = tfMs(tf); return Math.floor(ts / ms) * ms;
+  }
+  function aggregate(bars, tf) {
+    var out = [], cur = null;
+    bars.forEach(function (b) {
+      var t = bucket(b.timestamp, tf);
+      if (!cur || cur.timestamp !== t) { cur = { timestamp: t, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume || 0 }; out.push(cur); }
+      else { cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume += b.volume || 0; }
+    });
+    return out;
+  }
+  /* Wraps a feed so that timeframes it lacks are built from a smaller one. */
+  function withAgg(f, native, baseOf, pages) {
+    var h = f.history, sub = f.subscribe, seed = {};
+    f.tfs = Object.keys(TF);
+    f.history = async function (sym, tf, endTime) {
+      if (native.indexOf(tf) >= 0) return h(sym, tf, endTime);
+      var base = baseOf[tf], all = [], end = endTime;
+      for (var i = 0; i < (pages || 3); i++) {
+        var part = await h(sym, base, end);
+        if (!part.length) break;
+        all = part.concat(all); end = part[0].timestamp;
+      }
+      var seen = {}; all = all.filter(function (b) { if (seen[b.timestamp]) return false; seen[b.timestamp] = 1; return true; }).sort(function (a, b) { return a.timestamp - b.timestamp; });
+      var out = aggregate(all, tf);
+      if (!endTime && out.length) { var lt = out[out.length - 1].timestamp, sp = {}; all.forEach(function (b) { if (bucket(b.timestamp, tf) === lt) sp[b.timestamp] = b; }); seed[sym + '|' + tf] = { t: lt, parts: sp }; }
+      if (endTime) { var lim = bucket(endTime, tf); out = out.filter(function (b) { return b.timestamp < lim; }); }
+      if (out.length > 1) out.shift();
+      return out;
+    };
+    f.subscribe = function (sym, tf, onBar, onState) {
+      if (native.indexOf(tf) >= 0) return sub(sym, tf, onBar, onState);
+      var base = baseOf[tf], sd = seed[sym + '|' + tf], parts = sd ? Object.assign({}, sd.parts) : {}, curT = sd ? sd.t : null;
+      return sub(sym, base, function (b) {
+        var t = bucket(b.timestamp, tf);
+        if (t !== curT) { curT = t; parts = {}; }
+        parts[b.timestamp] = b;
+        var list = Object.keys(parts).sort().map(function (k) { return parts[k]; });
+        var a = aggregate(list, tf)[0];
+        if (a) onBar(a);
+      }, onState);
+    };
+    return f;
+  }
+
+  /* ---------- Bybit (spot and USDT perpetuals) ---------- */
+  function bybit(kind) {
+    var cat = kind === 'BYF' ? 'linear' : 'spot', API = 'https://api.bybit.com/v5/market';
+    var IV = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '12h': '720', '1D': 'D', '1W': 'W', '1M': 'M' };
+    async function call(path) { var j = await getJSON(API + path); if (j.retCode) throw new Error(j.retMsg || 'Bybit'); return j.result; }
+    return {
+      id: kind, name: cat === 'linear' ? 'Bybit Futuros' : 'Bybit', tfs: Object.keys(TF),
+      history: async function (sym, tf, endTime) {
+        var r = await call('/kline?category=' + cat + '&symbol=' + encodeURIComponent(sym) + '&interval=' + IV[tf] + '&limit=1000' + (endTime ? '&end=' + (endTime - 1) : ''));
+        return (r.list || []).map(function (k) { return { timestamp: +k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }; }).reverse();
+      },
+      subscribe: function (sym, tf, onBar, onState) {
+        var topic = 'kline.' + IV[tf] + '.' + sym;
+        return Sock('wss://stream.bybit.com/v5/public/' + cat, function (ws) { ws.send(JSON.stringify({ op: 'subscribe', args: [topic] })); }, function (m) {
+          if (m.topic !== topic || !m.data) return;
+          m.data.forEach(function (k) { onBar({ timestamp: +k.start, open: +k.open, high: +k.high, low: +k.low, close: +k.close, volume: +k.volume }); });
+        }, onState, JSON.stringify({ op: 'ping' }));
+      },
+      list: async function () {
+        var r = await call('/tickers?category=' + cat);
+        return (r.list || []).filter(function (t) { return /(USDT|USDC)$/.test(t.symbol); }).map(function (t) {
+          return { id: kind + ':' + t.symbol, sym: t.symbol, feed: kind, desc: (cat === 'linear' ? 'Perpetuo ' : 'Spot ') + t.symbol + ' en Bybit', prec: precFrom(t.lastPrice), cat: cat === 'linear' ? (/^(XAU|XAG|PAXG)/.test(t.symbol) ? 'metal' : 'perp') : 'crypto' };
+        });
+      },
+      quotes: async function (syms) {
+        var out = {}, r = await call('/tickers?category=' + cat);
+        (r.list || []).forEach(function (t) { if (syms.indexOf(t.symbol) >= 0) out[t.symbol] = { last: +t.lastPrice, chg: +t.price24hPcnt * 100 }; });
+        return out;
+      }
+    };
+  }
+
+  /* ---------- Bitget (spot) ---------- */
+  function bitget() {
+    var API = 'https://api.bitget.com/api/v2/spot';
+    var G = { '1m': '1min', '5m': '5min', '15m': '15min', '30m': '30min', '1h': '1h', '4h': '4h', '12h': '12h', '1D': '1day', '1W': '1week', '1M': '1M' };
+    var C = { '1m': 'candle1m', '5m': 'candle5m', '15m': 'candle15m', '30m': 'candle30m', '1h': 'candle1H', '4h': 'candle4H', '12h': 'candle12H', '1D': 'candle1D', '1W': 'candle1W', '1M': 'candle1M' };
+    async function call(path) { var j = await getJSON(API + path); if (j.code && j.code !== '00000') throw new Error(j.msg || 'Bitget'); return j.data; }
+    function bar(k) { return { timestamp: +k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }; }
+    var f = {
+      id: 'BG', name: 'Bitget',
+      history: async function (sym, tf, endTime) {
+        var path = endTime ? '/market/history-candles?limit=200&endTime=' + (endTime - 1) : '/market/candles?limit=1000';
+        var a = await call(path + '&symbol=' + encodeURIComponent(sym) + '&granularity=' + G[tf]);
+        return (a || []).map(bar).sort(function (x, y) { return x.timestamp - y.timestamp; });
+      },
+      subscribe: function (sym, tf, onBar, onState) {
+        var arg = { instType: 'SPOT', channel: C[tf], instId: sym };
+        return Sock('wss://ws.bitget.com/v2/ws/public', function (ws) { ws.send(JSON.stringify({ op: 'subscribe', args: [arg] })); }, function (m) {
+          if (!m.arg || m.arg.channel !== arg.channel || m.arg.instId !== sym || !m.data) return;
+          m.data.forEach(function (k) { onBar(bar(k)); });
+        }, onState, 'ping');
+      },
+      list: async function () {
+        var a = await call('/market/tickers');
+        return (a || []).filter(function (t) { return /(USDT|USDC)$/.test(t.symbol); }).map(function (t) {
+          return { id: 'BG:' + t.symbol, sym: t.symbol, feed: 'BG', desc: 'Spot ' + t.symbol + ' en Bitget', prec: precFrom(t.lastPr), cat: 'crypto' };
+        });
+      },
+      quotes: async function (syms) {
+        var out = {}, a = await call('/market/tickers');
+        (a || []).forEach(function (t) { if (syms.indexOf(t.symbol) >= 0) out[t.symbol] = { last: +t.lastPr, chg: +t.change24h * 100 }; });
+        return out;
+      }
+    };
+    return withAgg(f, Object.keys(G), { '3m': '1m', '2h': '1h' }, 2);
+  }
+
+  /* ---------- Coinbase (spot, USD pairs) ---------- */
+  function coinbase() {
+    var API = 'https://api.exchange.coinbase.com';
+    var GR = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '1D': 86400 };
+    var last = {};
+    var f = {
+      id: 'CB', name: 'Coinbase',
+      history: async function (sym, tf, endTime) {
+        var g = GR[tf], end = endTime ? endTime - 1 : Date.now(), start = end - g * 1000 * 299;
+        var a = await getJSON(API + '/products/' + encodeURIComponent(sym) + '/candles?granularity=' + g + '&start=' + new Date(start).toISOString() + '&end=' + new Date(end).toISOString());
+        var out = (a || []).map(function (k) { return { timestamp: k[0] * 1000, open: +k[3], high: +k[2], low: +k[1], close: +k[4], volume: +k[5] }; }).sort(function (x, y) { return x.timestamp - y.timestamp; });
+        if (!endTime && out.length) last[sym + '|' + tf] = Object.assign({}, out[out.length - 1]);
+        return out;
+      },
+      subscribe: function (sym, tf, onBar, onState) {
+        var key = sym + '|' + tf;
+        return Sock('wss://ws-feed.exchange.coinbase.com', function (ws) { ws.send(JSON.stringify({ type: 'subscribe', product_ids: [sym], channels: ['ticker'] })); }, function (m) {
+          if (m.type !== 'ticker' || m.product_id !== sym) return;
+          var p = +m.price, t = bucket(m.time ? Date.parse(m.time) : Date.now(), tf), b = last[key];
+          if (!b || b.timestamp !== t) { if (b && t < b.timestamp) return; b = last[key] = { timestamp: t, open: p, high: p, low: p, close: p, volume: 0 }; }
+          b.high = Math.max(b.high, p); b.low = Math.min(b.low, p); b.close = p; b.volume += +m.last_size || 0;
+          onBar(Object.assign({}, b));
+        }, onState);
+      },
+      list: async function () {
+        var a = await getJSON(API + '/products');
+        return (a || []).filter(function (x) { return !x.trading_disabled && x.status === 'online' && /^(USD|USDC|EUR)$/.test(x.quote_currency); }).map(function (x) {
+          return { id: 'CB:' + x.id, sym: x.id, feed: 'CB', desc: 'Spot ' + x.id + ' en Coinbase', prec: Math.min(8, decimals(x.quote_increment)), cat: 'crypto' };
+        });
+      },
+      quotes: async function (syms) {
+        var out = {};
+        await Promise.all(syms.map(async function (s) {
+          try { var t = await getJSON(API + '/products/' + encodeURIComponent(s) + '/stats'); out[s] = { last: +t.last, chg: +t.open ? (t.last / t.open - 1) * 100 : 0 }; } catch (e) {}
+        }));
+        return out;
+      }
+    };
+    var w = withAgg(f, Object.keys(GR), { '3m': '1m', '30m': '15m', '2h': '1h', '4h': '1h', '12h': '1h', '1W': '1D', '1M': '1D' }, 4);
+    /* Live bars for built timeframes come straight from trades, so they need the last built bar. */
+    var hist = w.history;
+    w.history = async function (sym, tf, endTime) { var out = await hist(sym, tf, endTime); if (!endTime && out.length) last[sym + '|' + tf] = Object.assign({}, out[out.length - 1]); return out; };
+    w.subscribe = function (sym, tf, onBar, onState) { return f.subscribe.call(null, sym, tf, onBar, onState); };
+    return w;
+  }
+
   /* ---------- Demo feed (only with #demo in the address, for testing without internet) ---------- */
   function demo() {
     function seed(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return Math.abs(h % 900) + 100; }
@@ -190,7 +355,10 @@ var Feeds = (function () {
   }
 
   var isDemo = /demo/.test(location.hash);
-  var feeds = isDemo ? { DEMO: demo() } : { HL: hyperliquid(), BNF: binance('BNF'), BN: binance('BN') };
+  var ALL = isDemo ? { DEMO: demo() } : { HL: hyperliquid(), BNF: binance('BNF'), BN: binance('BN'), BY: bybit('BY'), BYF: bybit('BYF'), BG: bitget(), CB: coinbase() };
+  var feeds = ALL, off = [];
+  function setOff(list) { off = (list || []).filter(function (k) { return ALL[k]; }); }
+  function active() { return Object.keys(ALL).filter(function (k) { return off.indexOf(k) < 0; }); }
 
   /* Names people use for CFD/index symbols, mapped to the free markets above. */
   var ALIASES = [
@@ -209,7 +377,7 @@ var Feeds = (function () {
   var allList = null, listPromise = null;
   function loadList() {
     if (listPromise) return listPromise;
-    listPromise = Promise.all(Object.keys(feeds).map(function (k) { return feeds[k].list().catch(function () { return []; }); })).then(function (parts) {
+    listPromise = Promise.all(active().map(function (k) { return feeds[k].list().catch(function () { return []; }); })).then(function (parts) {
       allList = [].concat.apply([], parts);
       return allList;
     });
@@ -241,5 +409,5 @@ var Feeds = (function () {
   }
   function split(id) { var i = id.indexOf(':'); return { feed: id.slice(0, i), sym: id.slice(i + 1) }; }
   function feedOf(id) { return feeds[split(id).feed]; }
-  return { feeds: feeds, isDemo: isDemo, tfMs: tfMs, TF: TF, loadList: loadList, info: info, resolveAlias: resolveAlias, labelFor: labelFor, split: split, feedOf: feedOf, aliases: ALIASES, list: function () { return allList || []; }, precFrom: precFrom };
+  return { setOff: setOff, active: active, all: ALL, reload: function () { listPromise = null; allList = null; return loadList(); }, feeds: feeds, isDemo: isDemo, tfMs: tfMs, TF: TF, loadList: loadList, info: info, resolveAlias: resolveAlias, labelFor: labelFor, split: split, feedOf: feedOf, aliases: ALIASES, list: function () { return allList || []; }, precFrom: precFrom };
 })();

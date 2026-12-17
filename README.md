@@ -5,7 +5,7 @@ Plataforma de charts personal: dibujos, multichart, indicadores, Pine Script y u
 Abre `index.html`, o la versión publicada en GitHub Pages.
 
 ## Datos de mercado
-Gratis y sin clave: Hyperliquid (NAS100 y SPX500 a través de los mercados XYZ100 y SP500, cripto) y Binance (oro, plata y cripto). Siguen al índice; no son el feed de un bróker.
+Gratis y sin clave: Hyperliquid (NAS100 y SPX500 a través de los mercados XYZ100 y SP500, cripto), Binance (oro, plata y cripto), Bybit, Bitget y Coinbase (cripto). Siguen al índice; no son el feed de un bróker.
 
 ## Software libre incluido
 - KLineChart 9.8.12 y herramientas de @klinecharts/pro 0.1.1, Apache-2.0: https://github.com/klinecharts
