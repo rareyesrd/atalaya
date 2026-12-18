@@ -3,7 +3,7 @@ var Pine = (function () {
   'use strict';
   var K = klinecharts;
   var PTS = window.PineTSLib;
-  var TFP = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '12h': '720', '1D': 'D', '1W': 'W', '1M': 'M' };
+  var TFP = { '1m': '1', '2m': '2', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '12h': '720', '1D': 'D', '1W': 'W', '1M': 'M' };
   var DRAW_STYLES = { shape: 1, char: 1, background: 1, fill: 1, barcolor: 1, label: 1, drawing_line: 1, drawing_box: 1, linefill: 1, drawing_polyline: 1, table: 1 };
 
   function available() { return !!(PTS && PTS.PineTS && PTS.Indicator); }
@@ -124,16 +124,74 @@ var Pine = (function () {
             if (o.text) { ctx.fillStyle = o.text_color || '#e6eaec'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String(o.text), (L + R) / 2, (T + B) / 2); }
           } else {
             var xi = idxOf(o.x, o.xloc), lx = xA.convertToPixel(xi), bar2 = list[Math.max(0, Math.min(list.length - 1, xi))], ly;
-            if (o.yloc === 'ab' && bar2) ly = yA.convertToPixel(bar2.high) - 16; else if (o.yloc === 'bl' && bar2) ly = yA.convertToPixel(bar2.low) + 16; else ly = yA.convertToPixel(o.y);
-            var txt = String(o.text || ''); ctx.font = '12px sans-serif'; var w = ctx.measureText(txt).width + 12;
-            var bg = o.color || '#2962ff';
-            if (!/none/.test(o.style || '')) { ctx.fillStyle = bg; ctx.fillRect(lx - w / 2, ly - 10, w, 20); }
-            ctx.fillStyle = o.textcolor || '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(txt, lx, ly);
+            if (o.yloc === 'ab' && bar2) ly = yA.convertToPixel(bar2.high); else if (o.yloc === 'bl' && bar2) ly = yA.convertToPixel(bar2.low); else ly = yA.convertToPixel(o.y);
+            var fs = /tiny/.test(o.size || '') ? 9 : /small/.test(o.size || '') ? 11 : /large|huge/.test(o.size || '') ? 14 : 12;
+            var lines = String(o.text || '').split('\n'); ctx.font = fs + 'px sans-serif';
+            var w = 0; lines.forEach(function (t) { w = Math.max(w, ctx.measureText(t).width); }); w += 10;
+            var lh = fs + 3, h = lines.length * lh + 6, st2 = o.style || '', top;
+            /* label_up hangs under the point, label_down sits above it, others are centred */
+            if (/label_up|arrowup|triangleup/.test(st2) || o.yloc === 'bl') top = ly + 6;
+            else if (/label_down|arrowdown|triangledown/.test(st2) || o.yloc === 'ab') top = ly - 6 - h;
+            else top = ly - h / 2;
+            if (!/none/.test(st2)) {
+              ctx.fillStyle = o.color || '#2962ff'; ctx.fillRect(lx - w / 2, top, w, h);
+              if (top > ly) { ctx.beginPath(); ctx.moveTo(lx - 4, top); ctx.lineTo(lx + 4, top); ctx.lineTo(lx, ly + 1); ctx.closePath(); ctx.fill(); }
+              else if (top + h < ly) { ctx.beginPath(); ctx.moveTo(lx - 4, top + h); ctx.lineTo(lx + 4, top + h); ctx.lineTo(lx, ly - 1); ctx.closePath(); ctx.fill(); }
+            }
+            ctx.fillStyle = o.textcolor || '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            lines.forEach(function (t, n) { ctx.fillText(t, lx, top + 3 + lh * n + lh / 2); });
           }
         });
+      } else if (d.key === '__tables__') {
+        var tabs = {};
+        d.data.forEach(function (e) { (e.value || []).forEach(function (o) { tabs[o.id] = o; }); });
+        Object.keys(tabs).forEach(function (id) { var tb = tabs[id]; if (!tb._deleted) drawTable(ctx, tb, b); });
       }
     });
     ctx.restore();
+  }
+
+  /* Pine tables: a grid of cells pinned to a corner or edge of the pane. */
+  function drawTable(ctx, tb, b) {
+    var rows = tb.cells || [], nR = rows.length, nC = 0, i, j;
+    rows.forEach(function (r) { nC = Math.max(nC, (r || []).length); });
+    if (!nR || !nC) return;
+    var fsOf = function (s) { return /tiny/.test(s || '') ? 9 : /small/.test(s || '') ? 11 : /large|huge/.test(s || '') ? 14 : 12; };
+    var cw = [], rh = [];
+    for (j = 0; j < nC; j++) cw[j] = 0;
+    for (i = 0; i < nR; i++) {
+      rh[i] = 0;
+      for (j = 0; j < nC; j++) {
+        var c = rows[i] && rows[i][j]; if (!c) continue;
+        var fs = fsOf(c.text_size), ls = String(c.text == null ? '' : c.text).split('\n');
+        ctx.font = fs + 'px sans-serif';
+        ls.forEach(function (t) { cw[j] = Math.max(cw[j], ctx.measureText(t).width + 12); });
+        rh[i] = Math.max(rh[i], ls.length * (fs + 3) + 6);
+      }
+    }
+    var W = cw.reduce(function (a, v) { return a + v; }, 0), H = rh.reduce(function (a, v) { return a + v; }, 0), pad = 8;
+    var pos = tb.position || 'top_right', x0, y0;
+    x0 = /left/.test(pos) ? pad : /right/.test(pos) ? b.width - W - pad : (b.width - W) / 2;
+    y0 = /^top/.test(pos) ? pad : /^bottom/.test(pos) ? b.height - H - pad : (b.height - H) / 2;
+    if (tb.bgcolor) { ctx.fillStyle = tb.bgcolor; ctx.fillRect(x0, y0, W, H); }
+    var y = y0;
+    for (i = 0; i < nR; i++) {
+      var x = x0;
+      for (j = 0; j < nC; j++) {
+        var cc = rows[i] && rows[i][j];
+        if (cc) {
+          if (cc.bgcolor) { ctx.fillStyle = cc.bgcolor; ctx.fillRect(x, y, cw[j], rh[i]); }
+          var f2 = fsOf(cc.text_size), l2 = String(cc.text == null ? '' : cc.text).split('\n');
+          ctx.font = f2 + 'px sans-serif'; ctx.fillStyle = cc.text_color || '#e6eaec'; ctx.textBaseline = 'middle';
+          var al = cc.text_halign || 'center'; ctx.textAlign = /left/.test(al) ? 'left' : /right/.test(al) ? 'right' : 'center';
+          var tx = /left/.test(al) ? x + 6 : /right/.test(al) ? x + cw[j] - 6 : x + cw[j] / 2;
+          l2.forEach(function (t, n) { ctx.fillText(t, tx, y + 3 + (f2 + 3) * n + (f2 + 3) / 2); });
+        }
+        x += cw[j];
+      }
+      y += rh[i];
+    }
+    if (tb.border_color && tb.border_width) { ctx.strokeStyle = tb.border_color; ctx.lineWidth = 1; ctx.strokeRect(x0, y0, W, H); }
   }
 
   /* One script placed on one chart pane. */
@@ -198,5 +256,7 @@ var Pine = (function () {
     { name: 'Máximo y mínimo del día anterior', code: '//@version=6\nindicator("Máx/mín previo", overlay=true)\nvar float ph = na\nvar float pl = na\nvar float h = na\nvar float l = na\nif ta.change(time("D")) != 0\n    ph := h\n    pl := l\n    h := high\n    l := low\nelse\n    h := na(h) ? high : math.max(h, high)\n    l := na(l) ? low : math.min(l, low)\nplot(ph, "Máximo previo", color=color.green, style=plot.style_stepline)\nplot(pl, "Mínimo previo", color=color.red, style=plot.style_stepline)\n' }
   ];
 
-  return { available: available, compute: compute, inputsMeta: inputsMeta, Instance: Instance, EXAMPLES: EXAMPLES };
+  var BUILTINS = (typeof PINE_BUILTINS !== 'undefined' && PINE_BUILTINS) || [];
+
+  return { available: available, compute: compute, inputsMeta: inputsMeta, Instance: Instance, EXAMPLES: EXAMPLES, BUILTINS: BUILTINS };
 })();

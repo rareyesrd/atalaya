@@ -2,7 +2,7 @@
 var Feeds = (function () {
   'use strict';
   var TF = {
-    '1m': 6e4, '3m': 18e4, '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5,
+    '1m': 6e4, '2m': 12e4, '3m': 18e4, '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5,
     '4h': 144e5, '12h': 432e5, '1D': 864e5, '1W': 6048e5, '1M': 2592e6
   };
   function tfMs(tf) { return TF[tf] || 6e4; }
@@ -356,6 +356,8 @@ var Feeds = (function () {
 
   var isDemo = /demo/.test(location.hash);
   var ALL = isDemo ? { DEMO: demo() } : { HL: hyperliquid(), BNF: binance('BNF'), BN: binance('BN'), BY: bybit('BY'), BYF: bybit('BYF'), BG: bitget(), CB: coinbase() };
+  /* No exchange sends 2-minute candles, so every live feed builds them from 1-minute ones. */
+  if (!isDemo) Object.keys(ALL).forEach(function (k) { ALL[k] = withAgg(ALL[k], Object.keys(TF).filter(function (t) { return t !== '2m'; }), { '2m': '1m' }, 3); });
   var feeds = ALL, off = [];
   function setOff(list) { off = (list || []).filter(function (k) { return ALL[k]; }); }
   function active() { return Object.keys(ALL).filter(function (k) { return off.indexOf(k) < 0; }); }

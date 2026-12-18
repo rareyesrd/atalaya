@@ -1219,11 +1219,12 @@ ${t}
 //# sourceMappingURL=pinets.min.browser.js.map
 </script>
 <script>
+var PINE_BUILTINS = [{"key": "metodo-trader-v1", "name": "Método del trader (EMAs, segundo golpe, contratendencia)", "code": "//@version=6\n// Método del trader (EMAs 9/20, segundo golpe y contratendencia)\n// Hecho para Atalaya y TradingView a partir de la transcripción de la clase.\n// Lo que el trader no define con números está en los ajustes, con un valor por defecto razonable.\nindicator(\"Método del trader: EMAs, segundo golpe y contratendencia\", shorttitle=\"Método Trader\", overlay=true, max_labels_count=300, max_lines_count=300, max_boxes_count=100)\n\n// ───────── Ajustes ─────────\ngE = \"Precio vs EMAs\"\nlenF = input.int(9, \"EMA rápida\", minval=1, group=gE)\nlenS = input.int(20, \"EMA lenta (también es la salida EMA 20)\", minval=1, group=gE)\nflatK = input.float(0.02, \"EMAs planas si la EMA lenta sube o baja menos de (× ATR por vela)\", step=0.005, group=gE)\nshowFill = input.bool(true, \"Colorear entre las EMAs\", group=gE)\n\ngC = \"Contratendencia\"\nuseCT = input.bool(true, \"Buscar contratendencias\", group=gC)\nctLook = input.int(30, \"Velas para medir el movimiento previo\", minval=5, group=gC)\nctMove = input.float(4.0, \"Movimiento previo mínimo (× ATR)\", step=0.5, group=gC)\nctWait = input.int(25, \"Velas máximas para el pullback y el giro\", minval=3, group=gC)\n\ngZ = \"Segundo golpe (zonas)\"\nuseZ = input.bool(true, \"Buscar zonas y segundo golpe\", group=gZ)\nzLen = input.int(20, \"Velas mínimas de una zona\", minval=5, group=gZ)\nzMax = input.float(3.0, \"Altura máxima de una zona (× ATR)\", step=0.5, group=gZ)\nzAway = input.float(1.5, \"Cuánto debe alejarse antes del retesteo (× ATR)\", step=0.5, group=gZ)\nzWait = input.int(150, \"Velas máximas para el retesteo\", minval=10, group=gZ)\n\ngT = \"Gestión del trade\"\nrr = input.float(2.0, \"Break even al llegar a (R)\", step=0.5, group=gT)\nexitMode = input.string(\"Según el día\", \"Salida\", options=[\"Según el día\", \"EMA 20\", \"Vela a vela\", \"Objetivo 2 a 1\"], group=gT)\ndayLimit = input.bool(true, \"Parar tras 2 ganadoras o 2 perdedoras en el día\", group=gT)\nshowLines = input.bool(true, \"Dibujar entrada, stop y objetivo\", group=gT)\n\ngH = \"Horario (hora de Nueva York)\"\nshowSes = input.bool(true, \"Sombrear horarios\", group=gH)\nonlySes = input.bool(false, \"Solo señales de 7 a 9 y de 9:45 a 12\", group=gH)\ndayStart = input.int(18, \"Hora en que empieza el día de trading\", minval=0, maxval=23, group=gH)\n\ngD = \"Contexto diario\"\nshowPD = input.bool(true, \"Cierre y apertura del día anterior\", group=gD)\nshowInfo = input.bool(true, \"Cuadro de contexto\", group=gD)\n\n// ───────── Precio vs EMAs ─────────\ntz = \"America/New_York\"\natr = ta.atr(14)\neF = ta.ema(close, lenF)\neS = ta.ema(close, lenS)\neHi = math.max(eF, eS)\neLo = math.min(eF, eS)\nslopeS = (eS - eS[3]) / 3\nflat = math.abs(slopeS) < flatK * atr\nbias = flat ? 0 : close > eHi ? 1 : close < eLo ? -1 : 0\n\npF = plot(eF, \"EMA rápida\", color=color.new(color.orange, 0), linewidth=1)\npS = plot(eS, \"EMA lenta\", color=color.new(color.purple, 0), linewidth=2)\nfillCol = not showFill ? na : bias == 1 ? color.new(color.green, 75) : bias == -1 ? color.new(color.red, 75) : color.new(color.gray, 80)\nfill(pF, pS, color=fillCol, title=\"Zona de EMAs\")\n\n// ───────── Horario ─────────\nhh = hour(time, tz)\nmi = minute(time, tz)\nhm = hh * 60 + mi\ndow = dayofweek(time, tz)\nweekday = dow != dayofweek.saturday and dow != dayofweek.sunday\nwin1 = weekday and hm >= 420 and hm < 540\nwin2 = weekday and hm >= 585 and hm < 720\nopenWait = weekday and hm >= 570 and hm < 585\ngoodTime = win1 or win2\nintraday = timeframe.isintraday\nbgcolor(showSes and intraday ? (goodTime ? color.new(color.blue, 93) : openWait ? color.new(color.orange, 88) : na) : na, title=\"Horarios\")\n\n// ───────── Día de trading y días seguidos ─────────\ntradeDate = dayofmonth(time + (24 - dayStart) * 3600000, tz)\nnewDay = tradeDate != tradeDate[1]\nvar float dOpen = na\nvar float dHigh = na\nvar float dLow = na\nvar float dClose = na\nvar float pdO = na\nvar float pdC = na\nvar int upDays = 0\nvar int dnDays = 0\nvar int dayW = 0\nvar int dayL = 0\nvar bool bigWin = false\nif newDay\n    if not na(dClose)\n        if not na(pdC)\n            if dClose > pdC\n                upDays := upDays + 1\n                dnDays := 0\n            else if dClose < pdC\n                dnDays := dnDays + 1\n                upDays := 0\n        pdO := dOpen\n        pdC := dClose\n    dOpen := open\n    dHigh := high\n    dLow := low\n    dayW := 0\n    dayL := 0\n    bigWin := false\ndHigh := na(dHigh) ? high : math.max(dHigh, high)\ndLow := na(dLow) ? low : math.min(dLow, low)\ndClose := close\nplot(showPD and intraday ? pdC : na, \"Cierre día anterior\", color=color.new(color.yellow, 20), style=plot.style_stepline)\nplot(showPD and intraday ? pdO : na, \"Apertura día anterior\", color=color.new(color.teal, 40), style=plot.style_stepline)\n\n// Número de día del movimiento si compras o vendes hoy\nbuyDay = upDays + 1\nsellDay = dnDays + 1\n\n// ───────── Contratendencia ─────────\ncrossUpAll = close > eHi and close[1] <= eHi[1]\ncrossDnAll = close < eLo and close[1] >= eLo[1]\nhiBack = ta.highest(high, ctLook)\nloBack = ta.lowest(low, ctLook)\nhiAgo = -ta.highestbars(high, ctLook)\nloAgo = -ta.lowestbars(low, ctLook)\nbelowCnt = math.sum(close < eLo ? 1 : 0, ctLook)\naboveCnt = math.sum(close > eHi ? 1 : 0, ctLook)\npriorDown = hiAgo > loAgo and (hiBack - loBack) >= ctMove * atr and belowCnt[1] >= ctLook * 0.5\npriorUp = loAgo > hiAgo and (hiBack - loBack) >= ctMove * atr and aboveCnt[1] >= ctLook * 0.5\n\nvar int ctState = 0\nvar int ctBar = 0\nvar float ctExt = na\nctBuy = false\nctSell = false\nif useCT\n    if ctState == 1\n        if close < eLo or bar_index - ctBar > ctWait\n            ctState := 0\n        else if bar_index > ctBar and low <= eF\n            ctState := 2\n            ctExt := low\n    else if ctState == 2\n        ctExt := math.min(ctExt, low)\n        if close < eLo or bar_index - ctBar > ctWait\n            ctState := 0\n        else if close > open and close > high[1]\n            ctBuy := true\n            ctState := 0\n    else if ctState == -1\n        if close > eHi or bar_index - ctBar > ctWait\n            ctState := 0\n        else if bar_index > ctBar and high >= eF\n            ctState := -2\n            ctExt := high\n    else if ctState == -2\n        ctExt := math.max(ctExt, high)\n        if close > eHi or bar_index - ctBar > ctWait\n            ctState := 0\n        else if close < open and close < low[1]\n            ctSell := true\n            ctState := 0\n    if ctState == 0 and not ctBuy and not ctSell\n        if crossUpAll and priorDown\n            ctState := 1\n            ctBar := bar_index\n            ctExt := na\n        else if crossDnAll and priorUp\n            ctState := -1\n            ctBar := bar_index\n            ctExt := na\nctStop = ctExt\n\n// ───────── Zonas de acumulación / distribución y segundo golpe ─────────\nrHi = ta.highest(high, zLen)\nrLo = ta.lowest(low, zLen)\ninRange = (rHi - rLo) <= zMax * atr\nvar bool zActive = false\nvar float zTop = na\nvar float zBot = na\nvar int zDir = 0\nvar int zBrk = 0\nvar float zFar = na\nvar bool zArmed = false\nvar box zBox = na\nzBuy = false\nzSell = false\nif useZ\n    // 1) Una zona que se está formando: ¿la rompió?\n    if zActive\n        if close > zTop\n            zActive := false\n            zDir := 1\n            zBrk := bar_index\n            zFar := high\n            zArmed := false\n        else if close < zBot\n            zActive := false\n            zDir := -1\n            zBrk := bar_index\n            zFar := low\n            zArmed := false\n        else if inRange\n            zTop := math.max(zTop, high)\n            zBot := math.min(zBot, low)\n            box.set_top(zBox, zTop)\n            box.set_bottom(zBox, zBot)\n            box.set_right(zBox, bar_index)\n        else\n            zActive := false\n            box.delete(zBox)\n    // 2) Zona rota: esperar el segundo golpe\n    else if zDir == 1\n        zFar := math.max(zFar, high)\n        box.set_right(zBox, bar_index)\n        if zFar - zTop >= zAway * atr\n            zArmed := true\n        if close < zBot or bar_index - zBrk > zWait\n            zDir := 0\n        else if zArmed and low <= zTop and close > zTop\n            zBuy := true\n            zDir := 0\n    else if zDir == -1\n        zFar := math.min(zFar, low)\n        box.set_right(zBox, bar_index)\n        if zBot - zFar >= zAway * atr\n            zArmed := true\n        if close > zTop or bar_index - zBrk > zWait\n            zDir := 0\n        else if zArmed and high >= zBot and close < zBot\n            zSell := true\n            zDir := 0\n    // 3) Nueva zona\n    if not zActive and zDir == 0 and not zBuy and not zSell and inRange\n        zActive := true\n        zTop := rHi\n        zBot := rLo\n        zBox := box.new(bar_index - zLen + 1, zTop, bar_index, zBot, border_color=color.new(color.aqua, 40), bgcolor=color.new(color.aqua, 88))\nzStopBuy = zBot\nzStopSell = zTop\n\n// ───────── Señales con los filtros del método ─────────\nsesOk = not onlySes or goodTime\nblocked = dayLimit and (dayW >= 2 or dayL >= 2 or bigWin)\nvar int pos = 0\nlongSig = (ctBuy or zBuy) and sesOk\nshortSig = (ctSell or zSell) and sesOk\n\n// ───────── Gestión: BE en 2R y salida ─────────\nvar float ent = na\nvar float stp = na\nvar float risk = na\nvar float tgt = na\nvar bool be = false\nvar string mode = \"\"\nvar int entBar = 0\nvar line lE = na\nvar line lS = na\nvar line lT = na\nexitNow = false\nexitPx = float(na)\nif pos != 0 and bar_index > entBar\n    if pos == 1\n        if low <= stp\n            exitNow := true\n            exitPx := stp\n        else\n            if not be and high >= tgt\n                if mode == \"Objetivo 2 a 1\"\n                    exitNow := true\n                    exitPx := tgt\n                else\n                    be := true\n                    stp := ent\n            if not exitNow and be\n                if mode == \"EMA 20\" and close < eS\n                    exitNow := true\n                    exitPx := close\n                else if mode == \"Vela a vela\"\n                    stp := math.max(stp, low)\n    else\n        if high >= stp\n            exitNow := true\n            exitPx := stp\n        else\n            if not be and low <= tgt\n                if mode == \"Objetivo 2 a 1\"\n                    exitNow := true\n                    exitPx := tgt\n                else\n                    be := true\n                    stp := ent\n            if not exitNow and be\n                if mode == \"EMA 20\" and close > eS\n                    exitNow := true\n                    exitPx := close\n                else if mode == \"Vela a vela\"\n                    stp := math.min(stp, high)\n    if showLines\n        line.set_x2(lE, bar_index)\n        line.set_x2(lS, bar_index)\n        line.set_x2(lT, bar_index)\n        line.set_y1(lS, stp)\n        line.set_y2(lS, stp)\n    if exitNow\n        r = pos * (exitPx - ent) / risk\n        if r > 0.1\n            dayW := dayW + 1\n            if r >= 4\n                bigWin := true\n        else if r < -0.1\n            dayL := dayL + 1\n        txt = r > 0.1 ? \"+\" + str.tostring(r, \"#.#\") + \"R\" : r < -0.1 ? str.tostring(r, \"#.#\") + \"R\" : \"BE\"\n        label.new(bar_index, exitPx, txt, style=pos == 1 ? label.style_label_down : label.style_label_up, color=r > 0.1 ? color.new(color.green, 20) : r < -0.1 ? color.new(color.red, 20) : color.new(color.gray, 20), textcolor=color.white, size=size.small)\n        pos := 0\n\nnewLong = pos == 0 and longSig and not blocked\nnewShort = pos == 0 and shortSig and not blocked\nif newLong or newShort\n    pos := newLong ? 1 : -1\n    ent := close\n    stp := newLong ? (ctBuy ? ctStop : zStopBuy) : (ctSell ? ctStop : zStopSell)\n    risk := math.abs(ent - stp)\n    if risk < atr * 0.25\n        stp := newLong ? ent - atr * 0.25 : ent + atr * 0.25\n        risk := math.abs(ent - stp)\n    tgt := ent + pos * rr * risk\n    be := false\n    entBar := bar_index\n    dayN = newLong ? buyDay : sellDay\n    mode := exitMode == \"Según el día\" ? (dayN <= 2 ? \"EMA 20\" : \"Objetivo 2 a 1\") : exitMode\n    kind = (newLong ? \"▲ \" : \"▼ \") + ((newLong ? ctBuy : ctSell) ? \"Contratendencia\" : \"Segundo golpe\")\n    salida = mode == \"EMA 20\" ? \"salida EMA 20\" : mode == \"Vela a vela\" ? \"vela a vela\" : \"2 a 1\"\n    label.new(bar_index, newLong ? low : high, kind + \"\\nDía \" + str.tostring(dayN) + \", \" + salida, style=newLong ? label.style_label_up : label.style_label_down, color=newLong ? color.new(color.green, 0) : color.new(color.red, 0), textcolor=color.white, size=size.small)\n    if showLines\n        lE := line.new(bar_index, ent, bar_index + 1, ent, color=color.new(color.gray, 0), width=1)\n        lS := line.new(bar_index, stp, bar_index + 1, stp, color=color.new(color.red, 0), width=1, style=line.style_dashed)\n        lT := line.new(bar_index, tgt, bar_index + 1, tgt, color=color.new(color.green, 0), width=1, style=line.style_dashed)\n\n// Señales que el método descarta (fuera de horario o límite del día)\nplotshape((ctBuy or zBuy) and not newLong and pos == 0 and blocked, \"Compra descartada\", shape.xcross, location.belowbar, color.new(color.gray, 30), size=size.tiny)\nplotshape((ctSell or zSell) and not newShort and pos == 0 and blocked, \"Venta descartada\", shape.xcross, location.abovebar, color.new(color.gray, 30), size=size.tiny)\n\nalertcondition(newLong, \"Compra del método\", \"Método del trader: compra\")\nalertcondition(newShort, \"Venta del método\", \"Método del trader: venta\")\n\n// ───────── Cuadro de contexto ─────────\nvar table tb = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 30), border_width=1, border_color=color.new(color.gray, 60))\nif showInfo and barstate.islast\n    precio = flat ? \"EMAs planas: no está claro\" : bias == 1 ? \"Encima de las EMAs: compras\" : bias == -1 ? \"Debajo de las EMAs: ventas\" : \"Entre las EMAs: espera\"\n    racha = upDays > 0 ? str.tostring(upDays) + (upDays == 1 ? \" alcista\" : \" alcistas\") : dnDays > 0 ? str.tostring(dnDays) + (dnDays == 1 ? \" bajista\" : \" bajistas\") : \"sin racha\"\n    hora = goodTime ? \"Buen horario\" : openWait ? \"Apertura: no te aceleres\" : \"Fuera del horario ideal\"\n    hoy = blocked ? \"Límite del día: fuera\" : str.tostring(dayW) + \" ganadoras, \" + str.tostring(dayL) + \" perdedoras\"\n    table.cell(tb, 0, 0, \"Precio\", text_color=color.white, text_size=size.small)\n    table.cell(tb, 1, 0, precio, text_color=bias == 1 ? color.lime : bias == -1 ? color.red : color.silver, text_size=size.small)\n    table.cell(tb, 0, 1, \"Días seguidos\", text_color=color.white, text_size=size.small)\n    table.cell(tb, 1, 1, racha + (dnDays >= 3 ? \" (descuento)\" : upDays >= 3 ? \" (caro)\" : \"\"), text_color=color.silver, text_size=size.small)\n    table.cell(tb, 0, 2, \"Compra hoy\", text_color=color.white, text_size=size.small)\n    table.cell(tb, 1, 2, \"día \" + str.tostring(buyDay) + (buyDay <= 2 ? \": dejar correr\" : \": 2 a 1 y fuera\"), text_color=color.silver, text_size=size.small)\n    table.cell(tb, 0, 3, \"Venta hoy\", text_color=color.white, text_size=size.small)\n    table.cell(tb, 1, 3, \"día \" + str.tostring(sellDay) + (sellDay <= 2 ? \": dejar correr\" : \": 2 a 1 y fuera\"), text_color=color.silver, text_size=size.small)\n    table.cell(tb, 0, 4, \"Hoy\", text_color=color.white, text_size=size.small)\n    table.cell(tb, 1, 4, hoy, text_color=blocked ? color.orange : color.silver, text_size=size.small)\n    table.cell(tb, 0, 5, \"Hora NY\", text_color=color.white, text_size=size.small)\n    table.cell(tb, 1, 5, hora, text_color=goodTime ? color.aqua : color.silver, text_size=size.small)\n"}];
 /* Atalaya: market data feeds (free, no API key). */
 var Feeds = (function () {
   'use strict';
   var TF = {
-    '1m': 6e4, '3m': 18e4, '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5,
+    '1m': 6e4, '2m': 12e4, '3m': 18e4, '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5,
     '4h': 144e5, '12h': 432e5, '1D': 864e5, '1W': 6048e5, '1M': 2592e6
   };
   function tfMs(tf) { return TF[tf] || 6e4; }
@@ -1577,6 +1578,8 @@ var Feeds = (function () {
 
   var isDemo = /demo/.test(location.hash);
   var ALL = isDemo ? { DEMO: demo() } : { HL: hyperliquid(), BNF: binance('BNF'), BN: binance('BN'), BY: bybit('BY'), BYF: bybit('BYF'), BG: bitget(), CB: coinbase() };
+  /* No exchange sends 2-minute candles, so every live feed builds them from 1-minute ones. */
+  if (!isDemo) Object.keys(ALL).forEach(function (k) { ALL[k] = withAgg(ALL[k], Object.keys(TF).filter(function (t) { return t !== '2m'; }), { '2m': '1m' }, 3); });
   var feeds = ALL, off = [];
   function setOff(list) { off = (list || []).filter(function (k) { return ALL[k]; }); }
   function active() { return Object.keys(ALL).filter(function (k) { return off.indexOf(k) < 0; }); }
@@ -1785,7 +1788,7 @@ var Pine = (function () {
   'use strict';
   var K = klinecharts;
   var PTS = window.PineTSLib;
-  var TFP = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '12h': '720', '1D': 'D', '1W': 'W', '1M': 'M' };
+  var TFP = { '1m': '1', '2m': '2', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '12h': '720', '1D': 'D', '1W': 'W', '1M': 'M' };
   var DRAW_STYLES = { shape: 1, char: 1, background: 1, fill: 1, barcolor: 1, label: 1, drawing_line: 1, drawing_box: 1, linefill: 1, drawing_polyline: 1, table: 1 };
 
   function available() { return !!(PTS && PTS.PineTS && PTS.Indicator); }
@@ -1906,16 +1909,74 @@ var Pine = (function () {
             if (o.text) { ctx.fillStyle = o.text_color || '#e6eaec'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String(o.text), (L + R) / 2, (T + B) / 2); }
           } else {
             var xi = idxOf(o.x, o.xloc), lx = xA.convertToPixel(xi), bar2 = list[Math.max(0, Math.min(list.length - 1, xi))], ly;
-            if (o.yloc === 'ab' && bar2) ly = yA.convertToPixel(bar2.high) - 16; else if (o.yloc === 'bl' && bar2) ly = yA.convertToPixel(bar2.low) + 16; else ly = yA.convertToPixel(o.y);
-            var txt = String(o.text || ''); ctx.font = '12px sans-serif'; var w = ctx.measureText(txt).width + 12;
-            var bg = o.color || '#2962ff';
-            if (!/none/.test(o.style || '')) { ctx.fillStyle = bg; ctx.fillRect(lx - w / 2, ly - 10, w, 20); }
-            ctx.fillStyle = o.textcolor || '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(txt, lx, ly);
+            if (o.yloc === 'ab' && bar2) ly = yA.convertToPixel(bar2.high); else if (o.yloc === 'bl' && bar2) ly = yA.convertToPixel(bar2.low); else ly = yA.convertToPixel(o.y);
+            var fs = /tiny/.test(o.size || '') ? 9 : /small/.test(o.size || '') ? 11 : /large|huge/.test(o.size || '') ? 14 : 12;
+            var lines = String(o.text || '').split('\n'); ctx.font = fs + 'px sans-serif';
+            var w = 0; lines.forEach(function (t) { w = Math.max(w, ctx.measureText(t).width); }); w += 10;
+            var lh = fs + 3, h = lines.length * lh + 6, st2 = o.style || '', top;
+            /* label_up hangs under the point, label_down sits above it, others are centred */
+            if (/label_up|arrowup|triangleup/.test(st2) || o.yloc === 'bl') top = ly + 6;
+            else if (/label_down|arrowdown|triangledown/.test(st2) || o.yloc === 'ab') top = ly - 6 - h;
+            else top = ly - h / 2;
+            if (!/none/.test(st2)) {
+              ctx.fillStyle = o.color || '#2962ff'; ctx.fillRect(lx - w / 2, top, w, h);
+              if (top > ly) { ctx.beginPath(); ctx.moveTo(lx - 4, top); ctx.lineTo(lx + 4, top); ctx.lineTo(lx, ly + 1); ctx.closePath(); ctx.fill(); }
+              else if (top + h < ly) { ctx.beginPath(); ctx.moveTo(lx - 4, top + h); ctx.lineTo(lx + 4, top + h); ctx.lineTo(lx, ly - 1); ctx.closePath(); ctx.fill(); }
+            }
+            ctx.fillStyle = o.textcolor || '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            lines.forEach(function (t, n) { ctx.fillText(t, lx, top + 3 + lh * n + lh / 2); });
           }
         });
+      } else if (d.key === '__tables__') {
+        var tabs = {};
+        d.data.forEach(function (e) { (e.value || []).forEach(function (o) { tabs[o.id] = o; }); });
+        Object.keys(tabs).forEach(function (id) { var tb = tabs[id]; if (!tb._deleted) drawTable(ctx, tb, b); });
       }
     });
     ctx.restore();
+  }
+
+  /* Pine tables: a grid of cells pinned to a corner or edge of the pane. */
+  function drawTable(ctx, tb, b) {
+    var rows = tb.cells || [], nR = rows.length, nC = 0, i, j;
+    rows.forEach(function (r) { nC = Math.max(nC, (r || []).length); });
+    if (!nR || !nC) return;
+    var fsOf = function (s) { return /tiny/.test(s || '') ? 9 : /small/.test(s || '') ? 11 : /large|huge/.test(s || '') ? 14 : 12; };
+    var cw = [], rh = [];
+    for (j = 0; j < nC; j++) cw[j] = 0;
+    for (i = 0; i < nR; i++) {
+      rh[i] = 0;
+      for (j = 0; j < nC; j++) {
+        var c = rows[i] && rows[i][j]; if (!c) continue;
+        var fs = fsOf(c.text_size), ls = String(c.text == null ? '' : c.text).split('\n');
+        ctx.font = fs + 'px sans-serif';
+        ls.forEach(function (t) { cw[j] = Math.max(cw[j], ctx.measureText(t).width + 12); });
+        rh[i] = Math.max(rh[i], ls.length * (fs + 3) + 6);
+      }
+    }
+    var W = cw.reduce(function (a, v) { return a + v; }, 0), H = rh.reduce(function (a, v) { return a + v; }, 0), pad = 8;
+    var pos = tb.position || 'top_right', x0, y0;
+    x0 = /left/.test(pos) ? pad : /right/.test(pos) ? b.width - W - pad : (b.width - W) / 2;
+    y0 = /^top/.test(pos) ? pad : /^bottom/.test(pos) ? b.height - H - pad : (b.height - H) / 2;
+    if (tb.bgcolor) { ctx.fillStyle = tb.bgcolor; ctx.fillRect(x0, y0, W, H); }
+    var y = y0;
+    for (i = 0; i < nR; i++) {
+      var x = x0;
+      for (j = 0; j < nC; j++) {
+        var cc = rows[i] && rows[i][j];
+        if (cc) {
+          if (cc.bgcolor) { ctx.fillStyle = cc.bgcolor; ctx.fillRect(x, y, cw[j], rh[i]); }
+          var f2 = fsOf(cc.text_size), l2 = String(cc.text == null ? '' : cc.text).split('\n');
+          ctx.font = f2 + 'px sans-serif'; ctx.fillStyle = cc.text_color || '#e6eaec'; ctx.textBaseline = 'middle';
+          var al = cc.text_halign || 'center'; ctx.textAlign = /left/.test(al) ? 'left' : /right/.test(al) ? 'right' : 'center';
+          var tx = /left/.test(al) ? x + 6 : /right/.test(al) ? x + cw[j] - 6 : x + cw[j] / 2;
+          l2.forEach(function (t, n) { ctx.fillText(t, tx, y + 3 + (f2 + 3) * n + (f2 + 3) / 2); });
+        }
+        x += cw[j];
+      }
+      y += rh[i];
+    }
+    if (tb.border_color && tb.border_width) { ctx.strokeStyle = tb.border_color; ctx.lineWidth = 1; ctx.strokeRect(x0, y0, W, H); }
   }
 
   /* One script placed on one chart pane. */
@@ -1980,7 +2041,9 @@ var Pine = (function () {
     { name: 'Máximo y mínimo del día anterior', code: '//@version=6\nindicator("Máx/mín previo", overlay=true)\nvar float ph = na\nvar float pl = na\nvar float h = na\nvar float l = na\nif ta.change(time("D")) != 0\n    ph := h\n    pl := l\n    h := high\n    l := low\nelse\n    h := na(h) ? high : math.max(h, high)\n    l := na(l) ? low : math.min(l, low)\nplot(ph, "Máximo previo", color=color.green, style=plot.style_stepline)\nplot(pl, "Mínimo previo", color=color.red, style=plot.style_stepline)\n' }
   ];
 
-  return { available: available, compute: compute, inputsMeta: inputsMeta, Instance: Instance, EXAMPLES: EXAMPLES };
+  var BUILTINS = (typeof PINE_BUILTINS !== 'undefined' && PINE_BUILTINS) || [];
+
+  return { available: available, compute: compute, inputsMeta: inputsMeta, Instance: Instance, EXAMPLES: EXAMPLES, BUILTINS: BUILTINS };
 })();
 
 /* Atalaya: main application. */
@@ -2063,8 +2126,8 @@ var Pine = (function () {
   ];
   var MAIN_IND = {}; INDICATORS.forEach(function (x) { if (x[2]) MAIN_IND[x[0]] = 1; });
   var CHART_TYPES = [['candle_solid', 'Velas'], ['candle_stroke', 'Velas huecas'], ['heikin', 'Heikin Ashi'], ['ohlc', 'Barras OHLC'], ['area', 'Línea con área']];
-  var TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '12h', '1D', '1W', '1M'];
-  var TF_LABEL = { '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '2h': '2H', '4h': '4H', '12h': '12H', '1D': 'D', '1W': 'S', '1M': 'M' };
+  var TFS = ['1m', '2m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '12h', '1D', '1W', '1M'];
+  var TF_LABEL = { '1m': '1m', '2m': '2m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '2h': '2H', '4h': '4H', '12h': '12H', '1D': 'D', '1W': 'S', '1M': 'M' };
   var LAYOUTS = [['l1', 1, 'Un chart'], ['l2v', 2, 'Dos lado a lado'], ['l2h', 2, 'Dos arriba y abajo'], ['l3', 3, 'Uno grande y dos'], ['l4', 4, 'Cuatro'], ['l6', 6, 'Seis']];
   var DEFAULT_TFS = ['15m', '1h', '4h', '1D', '5m', '1m'];
   var COLORS = ['#ff5a36', '#2f8cff', '#22b07d', '#f5c542', '#b56cff', '#e6eaec', '#f0454b'];
@@ -2960,11 +3023,20 @@ var Pine = (function () {
   S = load();
   Feeds.setOff(S.settings.feedsOff || []);
   if (!S.scripts || !S.scripts.length) S.scripts = defaults().scripts;
+  /* Indicators that ship with Atalaya: added once to Mis indicadores; if you delete one it stays deleted. */
+  S.settings.builtins = S.settings.builtins || [];
+  var addedB = false;
+  Pine.BUILTINS.forEach(function (b) {
+    if (S.settings.builtins.indexOf(b.key) !== -1) return;
+    S.settings.builtins.push(b.key); addedB = true;
+    if (!S.scripts.some(function (s) { return s.builtin === b.key; })) S.scripts.unshift({ id: uid('s'), name: b.name, code: b.code, builtin: b.key });
+  });
   applyTheme();
   buildHeader(); buildTools();
   buildGrid();
   applySide();
   renderSide();
+  if (addedB) persist();
   FileBak.init().then(function () { if (FileBak.pending()) $('#saveSt').textContent = 'Guardado · archivo sin permiso'; });
   Feeds.loadList().then(function () {
     panes.forEach(function (p) { p.head(); });

@@ -1,0 +1,358 @@
+//@version=6
+// Método del trader (EMAs 9/20, segundo golpe y contratendencia)
+// Hecho para Atalaya y TradingView a partir de la transcripción de la clase.
+// Lo que el trader no define con números está en los ajustes, con un valor por defecto razonable.
+indicator("Método del trader: EMAs, segundo golpe y contratendencia", shorttitle="Método Trader", overlay=true, max_labels_count=300, max_lines_count=300, max_boxes_count=100)
+
+// ───────── Ajustes ─────────
+gE = "Precio vs EMAs"
+lenF = input.int(9, "EMA rápida", minval=1, group=gE)
+lenS = input.int(20, "EMA lenta (también es la salida EMA 20)", minval=1, group=gE)
+flatK = input.float(0.02, "EMAs planas si la EMA lenta sube o baja menos de (× ATR por vela)", step=0.005, group=gE)
+showFill = input.bool(true, "Colorear entre las EMAs", group=gE)
+
+gC = "Contratendencia"
+useCT = input.bool(true, "Buscar contratendencias", group=gC)
+ctLook = input.int(30, "Velas para medir el movimiento previo", minval=5, group=gC)
+ctMove = input.float(4.0, "Movimiento previo mínimo (× ATR)", step=0.5, group=gC)
+ctWait = input.int(25, "Velas máximas para el pullback y el giro", minval=3, group=gC)
+
+gZ = "Segundo golpe (zonas)"
+useZ = input.bool(true, "Buscar zonas y segundo golpe", group=gZ)
+zLen = input.int(20, "Velas mínimas de una zona", minval=5, group=gZ)
+zMax = input.float(3.0, "Altura máxima de una zona (× ATR)", step=0.5, group=gZ)
+zAway = input.float(1.5, "Cuánto debe alejarse antes del retesteo (× ATR)", step=0.5, group=gZ)
+zWait = input.int(150, "Velas máximas para el retesteo", minval=10, group=gZ)
+
+gT = "Gestión del trade"
+rr = input.float(2.0, "Break even al llegar a (R)", step=0.5, group=gT)
+exitMode = input.string("Según el día", "Salida", options=["Según el día", "EMA 20", "Vela a vela", "Objetivo 2 a 1"], group=gT)
+dayLimit = input.bool(true, "Parar tras 2 ganadoras o 2 perdedoras en el día", group=gT)
+showLines = input.bool(true, "Dibujar entrada, stop y objetivo", group=gT)
+
+gH = "Horario (hora de Nueva York)"
+showSes = input.bool(true, "Sombrear horarios", group=gH)
+onlySes = input.bool(false, "Solo señales de 7 a 9 y de 9:45 a 12", group=gH)
+dayStart = input.int(18, "Hora en que empieza el día de trading", minval=0, maxval=23, group=gH)
+
+gD = "Contexto diario"
+showPD = input.bool(true, "Cierre y apertura del día anterior", group=gD)
+showInfo = input.bool(true, "Cuadro de contexto", group=gD)
+
+// ───────── Precio vs EMAs ─────────
+tz = "America/New_York"
+atr = ta.atr(14)
+eF = ta.ema(close, lenF)
+eS = ta.ema(close, lenS)
+eHi = math.max(eF, eS)
+eLo = math.min(eF, eS)
+slopeS = (eS - eS[3]) / 3
+flat = math.abs(slopeS) < flatK * atr
+bias = flat ? 0 : close > eHi ? 1 : close < eLo ? -1 : 0
+
+pF = plot(eF, "EMA rápida", color=color.new(color.orange, 0), linewidth=1)
+pS = plot(eS, "EMA lenta", color=color.new(color.purple, 0), linewidth=2)
+fillCol = not showFill ? na : bias == 1 ? color.new(color.green, 75) : bias == -1 ? color.new(color.red, 75) : color.new(color.gray, 80)
+fill(pF, pS, color=fillCol, title="Zona de EMAs")
+
+// ───────── Horario ─────────
+hh = hour(time, tz)
+mi = minute(time, tz)
+hm = hh * 60 + mi
+dow = dayofweek(time, tz)
+weekday = dow != dayofweek.saturday and dow != dayofweek.sunday
+win1 = weekday and hm >= 420 and hm < 540
+win2 = weekday and hm >= 585 and hm < 720
+openWait = weekday and hm >= 570 and hm < 585
+goodTime = win1 or win2
+intraday = timeframe.isintraday
+bgcolor(showSes and intraday ? (goodTime ? color.new(color.blue, 93) : openWait ? color.new(color.orange, 88) : na) : na, title="Horarios")
+
+// ───────── Día de trading y días seguidos ─────────
+tradeDate = dayofmonth(time + (24 - dayStart) * 3600000, tz)
+newDay = tradeDate != tradeDate[1]
+var float dOpen = na
+var float dHigh = na
+var float dLow = na
+var float dClose = na
+var float pdO = na
+var float pdC = na
+var int upDays = 0
+var int dnDays = 0
+var int dayW = 0
+var int dayL = 0
+var bool bigWin = false
+if newDay
+    if not na(dClose)
+        if not na(pdC)
+            if dClose > pdC
+                upDays := upDays + 1
+                dnDays := 0
+            else if dClose < pdC
+                dnDays := dnDays + 1
+                upDays := 0
+        pdO := dOpen
+        pdC := dClose
+    dOpen := open
+    dHigh := high
+    dLow := low
+    dayW := 0
+    dayL := 0
+    bigWin := false
+dHigh := na(dHigh) ? high : math.max(dHigh, high)
+dLow := na(dLow) ? low : math.min(dLow, low)
+dClose := close
+plot(showPD and intraday ? pdC : na, "Cierre día anterior", color=color.new(color.yellow, 20), style=plot.style_stepline)
+plot(showPD and intraday ? pdO : na, "Apertura día anterior", color=color.new(color.teal, 40), style=plot.style_stepline)
+
+// Número de día del movimiento si compras o vendes hoy
+buyDay = upDays + 1
+sellDay = dnDays + 1
+
+// ───────── Contratendencia ─────────
+crossUpAll = close > eHi and close[1] <= eHi[1]
+crossDnAll = close < eLo and close[1] >= eLo[1]
+hiBack = ta.highest(high, ctLook)
+loBack = ta.lowest(low, ctLook)
+hiAgo = -ta.highestbars(high, ctLook)
+loAgo = -ta.lowestbars(low, ctLook)
+belowCnt = math.sum(close < eLo ? 1 : 0, ctLook)
+aboveCnt = math.sum(close > eHi ? 1 : 0, ctLook)
+priorDown = hiAgo > loAgo and (hiBack - loBack) >= ctMove * atr and belowCnt[1] >= ctLook * 0.5
+priorUp = loAgo > hiAgo and (hiBack - loBack) >= ctMove * atr and aboveCnt[1] >= ctLook * 0.5
+
+var int ctState = 0
+var int ctBar = 0
+var float ctExt = na
+ctBuy = false
+ctSell = false
+if useCT
+    if ctState == 1
+        if close < eLo or bar_index - ctBar > ctWait
+            ctState := 0
+        else if bar_index > ctBar and low <= eF
+            ctState := 2
+            ctExt := low
+    else if ctState == 2
+        ctExt := math.min(ctExt, low)
+        if close < eLo or bar_index - ctBar > ctWait
+            ctState := 0
+        else if close > open and close > high[1]
+            ctBuy := true
+            ctState := 0
+    else if ctState == -1
+        if close > eHi or bar_index - ctBar > ctWait
+            ctState := 0
+        else if bar_index > ctBar and high >= eF
+            ctState := -2
+            ctExt := high
+    else if ctState == -2
+        ctExt := math.max(ctExt, high)
+        if close > eHi or bar_index - ctBar > ctWait
+            ctState := 0
+        else if close < open and close < low[1]
+            ctSell := true
+            ctState := 0
+    if ctState == 0 and not ctBuy and not ctSell
+        if crossUpAll and priorDown
+            ctState := 1
+            ctBar := bar_index
+            ctExt := na
+        else if crossDnAll and priorUp
+            ctState := -1
+            ctBar := bar_index
+            ctExt := na
+ctStop = ctExt
+
+// ───────── Zonas de acumulación / distribución y segundo golpe ─────────
+rHi = ta.highest(high, zLen)
+rLo = ta.lowest(low, zLen)
+inRange = (rHi - rLo) <= zMax * atr
+var bool zActive = false
+var float zTop = na
+var float zBot = na
+var int zDir = 0
+var int zBrk = 0
+var float zFar = na
+var bool zArmed = false
+var box zBox = na
+zBuy = false
+zSell = false
+if useZ
+    // 1) Una zona que se está formando: ¿la rompió?
+    if zActive
+        if close > zTop
+            zActive := false
+            zDir := 1
+            zBrk := bar_index
+            zFar := high
+            zArmed := false
+        else if close < zBot
+            zActive := false
+            zDir := -1
+            zBrk := bar_index
+            zFar := low
+            zArmed := false
+        else if inRange
+            zTop := math.max(zTop, high)
+            zBot := math.min(zBot, low)
+            box.set_top(zBox, zTop)
+            box.set_bottom(zBox, zBot)
+            box.set_right(zBox, bar_index)
+        else
+            zActive := false
+            box.delete(zBox)
+    // 2) Zona rota: esperar el segundo golpe
+    else if zDir == 1
+        zFar := math.max(zFar, high)
+        box.set_right(zBox, bar_index)
+        if zFar - zTop >= zAway * atr
+            zArmed := true
+        if close < zBot or bar_index - zBrk > zWait
+            zDir := 0
+        else if zArmed and low <= zTop and close > zTop
+            zBuy := true
+            zDir := 0
+    else if zDir == -1
+        zFar := math.min(zFar, low)
+        box.set_right(zBox, bar_index)
+        if zBot - zFar >= zAway * atr
+            zArmed := true
+        if close > zTop or bar_index - zBrk > zWait
+            zDir := 0
+        else if zArmed and high >= zBot and close < zBot
+            zSell := true
+            zDir := 0
+    // 3) Nueva zona
+    if not zActive and zDir == 0 and not zBuy and not zSell and inRange
+        zActive := true
+        zTop := rHi
+        zBot := rLo
+        zBox := box.new(bar_index - zLen + 1, zTop, bar_index, zBot, border_color=color.new(color.aqua, 40), bgcolor=color.new(color.aqua, 88))
+zStopBuy = zBot
+zStopSell = zTop
+
+// ───────── Señales con los filtros del método ─────────
+sesOk = not onlySes or goodTime
+blocked = dayLimit and (dayW >= 2 or dayL >= 2 or bigWin)
+var int pos = 0
+longSig = (ctBuy or zBuy) and sesOk
+shortSig = (ctSell or zSell) and sesOk
+
+// ───────── Gestión: BE en 2R y salida ─────────
+var float ent = na
+var float stp = na
+var float risk = na
+var float tgt = na
+var bool be = false
+var string mode = ""
+var int entBar = 0
+var line lE = na
+var line lS = na
+var line lT = na
+exitNow = false
+exitPx = float(na)
+if pos != 0 and bar_index > entBar
+    if pos == 1
+        if low <= stp
+            exitNow := true
+            exitPx := stp
+        else
+            if not be and high >= tgt
+                if mode == "Objetivo 2 a 1"
+                    exitNow := true
+                    exitPx := tgt
+                else
+                    be := true
+                    stp := ent
+            if not exitNow and be
+                if mode == "EMA 20" and close < eS
+                    exitNow := true
+                    exitPx := close
+                else if mode == "Vela a vela"
+                    stp := math.max(stp, low)
+    else
+        if high >= stp
+            exitNow := true
+            exitPx := stp
+        else
+            if not be and low <= tgt
+                if mode == "Objetivo 2 a 1"
+                    exitNow := true
+                    exitPx := tgt
+                else
+                    be := true
+                    stp := ent
+            if not exitNow and be
+                if mode == "EMA 20" and close > eS
+                    exitNow := true
+                    exitPx := close
+                else if mode == "Vela a vela"
+                    stp := math.min(stp, high)
+    if showLines
+        line.set_x2(lE, bar_index)
+        line.set_x2(lS, bar_index)
+        line.set_x2(lT, bar_index)
+        line.set_y1(lS, stp)
+        line.set_y2(lS, stp)
+    if exitNow
+        r = pos * (exitPx - ent) / risk
+        if r > 0.1
+            dayW := dayW + 1
+            if r >= 4
+                bigWin := true
+        else if r < -0.1
+            dayL := dayL + 1
+        txt = r > 0.1 ? "+" + str.tostring(r, "#.#") + "R" : r < -0.1 ? str.tostring(r, "#.#") + "R" : "BE"
+        label.new(bar_index, exitPx, txt, style=pos == 1 ? label.style_label_down : label.style_label_up, color=r > 0.1 ? color.new(color.green, 20) : r < -0.1 ? color.new(color.red, 20) : color.new(color.gray, 20), textcolor=color.white, size=size.small)
+        pos := 0
+
+newLong = pos == 0 and longSig and not blocked
+newShort = pos == 0 and shortSig and not blocked
+if newLong or newShort
+    pos := newLong ? 1 : -1
+    ent := close
+    stp := newLong ? (ctBuy ? ctStop : zStopBuy) : (ctSell ? ctStop : zStopSell)
+    risk := math.abs(ent - stp)
+    if risk < atr * 0.25
+        stp := newLong ? ent - atr * 0.25 : ent + atr * 0.25
+        risk := math.abs(ent - stp)
+    tgt := ent + pos * rr * risk
+    be := false
+    entBar := bar_index
+    dayN = newLong ? buyDay : sellDay
+    mode := exitMode == "Según el día" ? (dayN <= 2 ? "EMA 20" : "Objetivo 2 a 1") : exitMode
+    kind = (newLong ? "▲ " : "▼ ") + ((newLong ? ctBuy : ctSell) ? "Contratendencia" : "Segundo golpe")
+    salida = mode == "EMA 20" ? "salida EMA 20" : mode == "Vela a vela" ? "vela a vela" : "2 a 1"
+    label.new(bar_index, newLong ? low : high, kind + "\nDía " + str.tostring(dayN) + ", " + salida, style=newLong ? label.style_label_up : label.style_label_down, color=newLong ? color.new(color.green, 0) : color.new(color.red, 0), textcolor=color.white, size=size.small)
+    if showLines
+        lE := line.new(bar_index, ent, bar_index + 1, ent, color=color.new(color.gray, 0), width=1)
+        lS := line.new(bar_index, stp, bar_index + 1, stp, color=color.new(color.red, 0), width=1, style=line.style_dashed)
+        lT := line.new(bar_index, tgt, bar_index + 1, tgt, color=color.new(color.green, 0), width=1, style=line.style_dashed)
+
+// Señales que el método descarta (fuera de horario o límite del día)
+plotshape((ctBuy or zBuy) and not newLong and pos == 0 and blocked, "Compra descartada", shape.xcross, location.belowbar, color.new(color.gray, 30), size=size.tiny)
+plotshape((ctSell or zSell) and not newShort and pos == 0 and blocked, "Venta descartada", shape.xcross, location.abovebar, color.new(color.gray, 30), size=size.tiny)
+
+alertcondition(newLong, "Compra del método", "Método del trader: compra")
+alertcondition(newShort, "Venta del método", "Método del trader: venta")
+
+// ───────── Cuadro de contexto ─────────
+var table tb = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 30), border_width=1, border_color=color.new(color.gray, 60))
+if showInfo and barstate.islast
+    precio = flat ? "EMAs planas: no está claro" : bias == 1 ? "Encima de las EMAs: compras" : bias == -1 ? "Debajo de las EMAs: ventas" : "Entre las EMAs: espera"
+    racha = upDays > 0 ? str.tostring(upDays) + (upDays == 1 ? " alcista" : " alcistas") : dnDays > 0 ? str.tostring(dnDays) + (dnDays == 1 ? " bajista" : " bajistas") : "sin racha"
+    hora = goodTime ? "Buen horario" : openWait ? "Apertura: no te aceleres" : "Fuera del horario ideal"
+    hoy = blocked ? "Límite del día: fuera" : str.tostring(dayW) + " ganadoras, " + str.tostring(dayL) + " perdedoras"
+    table.cell(tb, 0, 0, "Precio", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 0, precio, text_color=bias == 1 ? color.lime : bias == -1 ? color.red : color.silver, text_size=size.small)
+    table.cell(tb, 0, 1, "Días seguidos", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 1, racha + (dnDays >= 3 ? " (descuento)" : upDays >= 3 ? " (caro)" : ""), text_color=color.silver, text_size=size.small)
+    table.cell(tb, 0, 2, "Compra hoy", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 2, "día " + str.tostring(buyDay) + (buyDay <= 2 ? ": dejar correr" : ": 2 a 1 y fuera"), text_color=color.silver, text_size=size.small)
+    table.cell(tb, 0, 3, "Venta hoy", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 3, "día " + str.tostring(sellDay) + (sellDay <= 2 ? ": dejar correr" : ": 2 a 1 y fuera"), text_color=color.silver, text_size=size.small)
+    table.cell(tb, 0, 4, "Hoy", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 4, hoy, text_color=blocked ? color.orange : color.silver, text_size=size.small)
+    table.cell(tb, 0, 5, "Hora NY", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 5, hora, text_color=goodTime ? color.aqua : color.silver, text_size=size.small)

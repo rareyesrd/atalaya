@@ -78,8 +78,8 @@
   ];
   var MAIN_IND = {}; INDICATORS.forEach(function (x) { if (x[2]) MAIN_IND[x[0]] = 1; });
   var CHART_TYPES = [['candle_solid', 'Velas'], ['candle_stroke', 'Velas huecas'], ['heikin', 'Heikin Ashi'], ['ohlc', 'Barras OHLC'], ['area', 'Línea con área']];
-  var TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '12h', '1D', '1W', '1M'];
-  var TF_LABEL = { '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '2h': '2H', '4h': '4H', '12h': '12H', '1D': 'D', '1W': 'S', '1M': 'M' };
+  var TFS = ['1m', '2m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '12h', '1D', '1W', '1M'];
+  var TF_LABEL = { '1m': '1m', '2m': '2m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '2h': '2H', '4h': '4H', '12h': '12H', '1D': 'D', '1W': 'S', '1M': 'M' };
   var LAYOUTS = [['l1', 1, 'Un chart'], ['l2v', 2, 'Dos lado a lado'], ['l2h', 2, 'Dos arriba y abajo'], ['l3', 3, 'Uno grande y dos'], ['l4', 4, 'Cuatro'], ['l6', 6, 'Seis']];
   var DEFAULT_TFS = ['15m', '1h', '4h', '1D', '5m', '1m'];
   var COLORS = ['#ff5a36', '#2f8cff', '#22b07d', '#f5c542', '#b56cff', '#e6eaec', '#f0454b'];

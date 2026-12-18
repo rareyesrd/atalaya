@@ -205,11 +205,20 @@
   S = load();
   Feeds.setOff(S.settings.feedsOff || []);
   if (!S.scripts || !S.scripts.length) S.scripts = defaults().scripts;
+  /* Indicators that ship with Atalaya: added once to Mis indicadores; if you delete one it stays deleted. */
+  S.settings.builtins = S.settings.builtins || [];
+  var addedB = false;
+  Pine.BUILTINS.forEach(function (b) {
+    if (S.settings.builtins.indexOf(b.key) !== -1) return;
+    S.settings.builtins.push(b.key); addedB = true;
+    if (!S.scripts.some(function (s) { return s.builtin === b.key; })) S.scripts.unshift({ id: uid('s'), name: b.name, code: b.code, builtin: b.key });
+  });
   applyTheme();
   buildHeader(); buildTools();
   buildGrid();
   applySide();
   renderSide();
+  if (addedB) persist();
   FileBak.init().then(function () { if (FileBak.pending()) $('#saveSt').textContent = 'Guardado · archivo sin permiso'; });
   Feeds.loadList().then(function () {
     panes.forEach(function (p) { p.head(); });
