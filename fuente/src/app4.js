@@ -226,5 +226,7 @@
     renderSide();
   });
   pollQuotes(); setInterval(pollQuotes, 5000);
+  function tick() { var now = Date.now(); panes.forEach(function (p) { try { p.countdown(now); } catch (e) {} }); }
+  tick(); setInterval(tick, 1000);
   window.Atalaya = { S: function () { return S; }, panes: function () { return panes; }, App: App };
 })();

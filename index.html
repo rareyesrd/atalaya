@@ -43,6 +43,8 @@ main{grid-row:2;position:relative;display:grid;gap:2px;background:var(--line);ov
 .dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none}
 .dot.live{background:var(--up)}.dot.err{background:var(--down)}
 .cv{flex:1;min-height:0}
+.cd{position:absolute;display:none;pointer-events:none;z-index:2;font-size:11px;line-height:16px;height:16px;text-align:center;color:#fff;font-variant-numeric:tabular-nums;border-radius:0 0 2px 2px;opacity:.92}
+.cd.up{background:var(--up);color:#fff}.cd.dn{background:var(--down);color:#fff}
 .ov{position:absolute;inset:26px 0 0 0;display:grid;place-items:center;color:var(--muted);pointer-events:none;font-size:13px;text-align:center;padding:20px}
 aside{grid-row:2;grid-column:3;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden}
 .tabs{display:flex;border-bottom:1px solid var(--line)}
@@ -1391,6 +1393,12 @@ var Feeds = (function () {
     if (tf === '1W') { var off = 4 * DAY; return Math.floor((ts - off) / 6048e5) * 6048e5 + off; }
     var ms = tfMs(tf); return Math.floor(ts / ms) * ms;
   }
+  /* When the candle that holds ts closes. */
+  function closeOf(ts, tf) {
+    var b = bucket(ts, tf);
+    if (tf === '1M') { var d = new Date(b); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); }
+    return b + tfMs(tf);
+  }
   function aggregate(bars, tf) {
     var out = [], cur = null;
     bars.forEach(function (b) {
@@ -1633,7 +1641,7 @@ var Feeds = (function () {
   }
   function split(id) { var i = id.indexOf(':'); return { feed: id.slice(0, i), sym: id.slice(i + 1) }; }
   function feedOf(id) { return feeds[split(id).feed]; }
-  return { setOff: setOff, active: active, all: ALL, reload: function () { listPromise = null; allList = null; return loadList(); }, feeds: feeds, isDemo: isDemo, tfMs: tfMs, TF: TF, loadList: loadList, info: info, resolveAlias: resolveAlias, labelFor: labelFor, split: split, feedOf: feedOf, aliases: ALIASES, list: function () { return allList || []; }, precFrom: precFrom };
+  return { setOff: setOff, active: active, all: ALL, reload: function () { listPromise = null; allList = null; return loadList(); }, feeds: feeds, isDemo: isDemo, tfMs: tfMs, TF: TF, bucket: bucket, closeOf: closeOf, loadList: loadList, info: info, resolveAlias: resolveAlias, labelFor: labelFor, split: split, feedOf: feedOf, aliases: ALIASES, list: function () { return allList || []; }, precFrom: precFrom };
 })();
 
 /* Atalaya: own drawing tools and indicators for KLineChart. */
@@ -2322,7 +2330,7 @@ var Pine = (function () {
     var self = this;
     this.idx = idx; this.cfg = cfg; this.raw = []; this.sub = null; this.gen = 0; this.prec = 2; this.indPanes = {}; this.pine = [];
     this.el = document.createElement('div'); this.el.className = 'pane';
-    this.el.innerHTML = '<div class="ph"><span class="dot"></span><b class="sy"></b><span class="tf"></span><span class="px"></span><span class="chg"></span><span class="src muted"></span></div><div class="cv"></div><div class="ov"></div>';
+    this.el.innerHTML = '<div class="ph"><span class="dot"></span><b class="sy"></b><span class="tf"></span><span class="px"></span><span class="chg"></span><span class="src muted"></span></div><div class="cv"></div><div class="ov"></div><div class="cd"></div>';
     this.el.addEventListener('mousedown', function () { App.setActive(self.idx); }, true);
     this.el.addEventListener('touchstart', function () { App.setActive(self.idx); }, { capture: true, passive: true });
   }
@@ -2408,6 +2416,26 @@ var Pine = (function () {
     this.chart.updateData(shown);
     this.price();
     this.runPine(isNew);
+  };
+  /* Time left for the current candle, shown under the last-price label on the price axis. */
+  Pane.prototype.countdown = function (now) {
+    var el = this.el.querySelector('.cd'), r = this.raw, l = r[r.length - 1], tf = this.cfg.tf;
+    if (!l || !this.chart) { el.style.display = 'none'; return; }
+    var end = Feeds.closeOf(now, tf);
+    /* Market closed or feed stalled for more than a whole candle: nothing to count down. */
+    if (now - Feeds.closeOf(l.timestamp, tf) > Feeds.tfMs(tf)) { el.style.display = 'none'; return; }
+    var px = this.chart.convertToPixel({ timestamp: l.timestamp, value: l.close }, { paneId: 'candle_pane' });
+    var ax = this.chart.getSize('candle_pane', 'yAxis'), pn = this.chart.getSize('candle_pane');
+    if (!px || px.y == null || !ax || !pn || px.y < 0 || px.y > pn.height - 20) { el.style.display = 'none'; return; }
+    var left = Math.max(0, Math.round((end - now) / 1000)), d = Math.floor(left / 86400), h = Math.floor(left % 86400 / 3600), m = Math.floor(left % 3600 / 60), sec = left % 60;
+    function two(n) { return (n < 10 ? '0' : '') + n; }
+    el.textContent = d ? d + 'd ' + two(h) + 'h' : h ? two(h) + ':' + two(m) + ':' + two(sec) : two(m) + ':' + two(sec);
+    var up = l.close >= l.open;
+    el.className = 'cd ' + (up ? 'up' : 'dn');
+    el.style.display = 'block';
+    el.style.top = (this.el.querySelector('.cv').offsetTop + px.y + 10) + 'px';
+    el.style.left = (ax.left) + 'px';
+    el.style.width = ax.width + 'px';
   };
   Pane.prototype.price = function () {
     var r = this.raw, l = r[r.length - 1]; if (!l) return;
@@ -3044,6 +3072,8 @@ var Pine = (function () {
     renderSide();
   });
   pollQuotes(); setInterval(pollQuotes, 5000);
+  function tick() { var now = Date.now(); panes.forEach(function (p) { try { p.countdown(now); } catch (e) {} }); }
+  tick(); setInterval(tick, 1000);
   window.Atalaya = { S: function () { return S; }, panes: function () { return panes; }, App: App };
 })();
 

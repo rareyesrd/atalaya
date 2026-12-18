@@ -3,7 +3,7 @@
     var self = this;
     this.idx = idx; this.cfg = cfg; this.raw = []; this.sub = null; this.gen = 0; this.prec = 2; this.indPanes = {}; this.pine = [];
     this.el = document.createElement('div'); this.el.className = 'pane';
-    this.el.innerHTML = '<div class="ph"><span class="dot"></span><b class="sy"></b><span class="tf"></span><span class="px"></span><span class="chg"></span><span class="src muted"></span></div><div class="cv"></div><div class="ov"></div>';
+    this.el.innerHTML = '<div class="ph"><span class="dot"></span><b class="sy"></b><span class="tf"></span><span class="px"></span><span class="chg"></span><span class="src muted"></span></div><div class="cv"></div><div class="ov"></div><div class="cd"></div>';
     this.el.addEventListener('mousedown', function () { App.setActive(self.idx); }, true);
     this.el.addEventListener('touchstart', function () { App.setActive(self.idx); }, { capture: true, passive: true });
   }
@@ -89,6 +89,26 @@
     this.chart.updateData(shown);
     this.price();
     this.runPine(isNew);
+  };
+  /* Time left for the current candle, shown under the last-price label on the price axis. */
+  Pane.prototype.countdown = function (now) {
+    var el = this.el.querySelector('.cd'), r = this.raw, l = r[r.length - 1], tf = this.cfg.tf;
+    if (!l || !this.chart) { el.style.display = 'none'; return; }
+    var end = Feeds.closeOf(now, tf);
+    /* Market closed or feed stalled for more than a whole candle: nothing to count down. */
+    if (now - Feeds.closeOf(l.timestamp, tf) > Feeds.tfMs(tf)) { el.style.display = 'none'; return; }
+    var px = this.chart.convertToPixel({ timestamp: l.timestamp, value: l.close }, { paneId: 'candle_pane' });
+    var ax = this.chart.getSize('candle_pane', 'yAxis'), pn = this.chart.getSize('candle_pane');
+    if (!px || px.y == null || !ax || !pn || px.y < 0 || px.y > pn.height - 20) { el.style.display = 'none'; return; }
+    var left = Math.max(0, Math.round((end - now) / 1000)), d = Math.floor(left / 86400), h = Math.floor(left % 86400 / 3600), m = Math.floor(left % 3600 / 60), sec = left % 60;
+    function two(n) { return (n < 10 ? '0' : '') + n; }
+    el.textContent = d ? d + 'd ' + two(h) + 'h' : h ? two(h) + ':' + two(m) + ':' + two(sec) : two(m) + ':' + two(sec);
+    var up = l.close >= l.open;
+    el.className = 'cd ' + (up ? 'up' : 'dn');
+    el.style.display = 'block';
+    el.style.top = (this.el.querySelector('.cv').offsetTop + px.y + 10) + 'px';
+    el.style.left = (ax.left) + 'px';
+    el.style.width = ax.width + 'px';
   };
   Pane.prototype.price = function () {
     var r = this.raw, l = r[r.length - 1]; if (!l) return;

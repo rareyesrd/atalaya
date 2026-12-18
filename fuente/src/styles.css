@@ -37,6 +37,8 @@ main{grid-row:2;position:relative;display:grid;gap:2px;background:var(--line);ov
 .dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none}
 .dot.live{background:var(--up)}.dot.err{background:var(--down)}
 .cv{flex:1;min-height:0}
+.cd{position:absolute;display:none;pointer-events:none;z-index:2;font-size:11px;line-height:16px;height:16px;text-align:center;color:#fff;font-variant-numeric:tabular-nums;border-radius:0 0 2px 2px;opacity:.92}
+.cd.up{background:var(--up);color:#fff}.cd.dn{background:var(--down);color:#fff}
 .ov{position:absolute;inset:26px 0 0 0;display:grid;place-items:center;color:var(--muted);pointer-events:none;font-size:13px;text-align:center;padding:20px}
 aside{grid-row:2;grid-column:3;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden}
 .tabs{display:flex;border-bottom:1px solid var(--line)}

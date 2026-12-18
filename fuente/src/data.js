@@ -169,6 +169,12 @@ var Feeds = (function () {
     if (tf === '1W') { var off = 4 * DAY; return Math.floor((ts - off) / 6048e5) * 6048e5 + off; }
     var ms = tfMs(tf); return Math.floor(ts / ms) * ms;
   }
+  /* When the candle that holds ts closes. */
+  function closeOf(ts, tf) {
+    var b = bucket(ts, tf);
+    if (tf === '1M') { var d = new Date(b); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); }
+    return b + tfMs(tf);
+  }
   function aggregate(bars, tf) {
     var out = [], cur = null;
     bars.forEach(function (b) {
@@ -411,5 +417,5 @@ var Feeds = (function () {
   }
   function split(id) { var i = id.indexOf(':'); return { feed: id.slice(0, i), sym: id.slice(i + 1) }; }
   function feedOf(id) { return feeds[split(id).feed]; }
-  return { setOff: setOff, active: active, all: ALL, reload: function () { listPromise = null; allList = null; return loadList(); }, feeds: feeds, isDemo: isDemo, tfMs: tfMs, TF: TF, loadList: loadList, info: info, resolveAlias: resolveAlias, labelFor: labelFor, split: split, feedOf: feedOf, aliases: ALIASES, list: function () { return allList || []; }, precFrom: precFrom };
+  return { setOff: setOff, active: active, all: ALL, reload: function () { listPromise = null; allList = null; return loadList(); }, feeds: feeds, isDemo: isDemo, tfMs: tfMs, TF: TF, bucket: bucket, closeOf: closeOf, loadList: loadList, info: info, resolveAlias: resolveAlias, labelFor: labelFor, split: split, feedOf: feedOf, aliases: ALIASES, list: function () { return allList || []; }, precFrom: precFrom };
 })();
